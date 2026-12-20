@@ -1,0 +1,25 @@
+[package]
+name = "xhs-search-rs"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+wreq = "0.16"
+wreq-util = "0.2"
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+md-5 = "0.11"
+sha1 = "0.11"
+sha2 = "0.11"
+base64 = "0.23"
+flate2 = "1.1"
+rand = "0.10"
+regex = "1.13"
+chrono = "0.4"
+rquickjs = "0.15"
+indexmap = { version = "2", features = ["serde"] }
+x25519-dalek = "2"
+aes-gcm = "0.10"
+des = "0.9"
+cipher = "0.4"
