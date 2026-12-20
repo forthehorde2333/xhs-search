@@ -4,15 +4,24 @@ use chrono::{DateTime, Local};
 
 use crate::api::{Comment, Note, SearchRow};
 
-/// 目录名净化：`\ / : * ? " < > |` 替换为 `_`，截 40 字符。
+/// 目录名净化：`\ / : * ? " < > |` 替换为 `_`，按 JS `slice(0, 40)` 的
+/// UTF-16 code unit 口径截断（emoji 等补充平面字符占 2 个 code unit）。
 pub fn safe_name(s: &str) -> String {
-    s.chars()
-        .map(|c| match c {
+    let mut out = String::new();
+    let mut units = 0usize;
+    for c in s.chars() {
+        let c = match c {
             '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
             other => other,
-        })
-        .take(40)
-        .collect()
+        };
+        let w = c.len_utf16();
+        if units + w > 40 {
+            break;
+        }
+        out.push(c);
+        units += w;
+    }
+    out
 }
 
 /// 由 id + share 拼出笔记 URL。

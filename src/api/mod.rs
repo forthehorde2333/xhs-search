@@ -23,7 +23,8 @@ pub fn num(v: &Value) -> i64 {
     if digits.is_empty() {
         return 0;
     }
-    digits.parse::<i64>().unwrap_or(0)
+    // 溢出时饱和到 i64::MAX，而不是静默返回 0。
+    digits.parse::<i64>().unwrap_or(i64::MAX)
 }
 
 pub(crate) fn num_of(v: Option<&Value>) -> i64 {

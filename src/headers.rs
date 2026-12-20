@@ -197,14 +197,18 @@ fn decode_hex(s: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-fn rap_fingerprint() -> Result<Vec<u8>, String> {
-    let v: serde_json::Value = serde_json::from_str(RAP_FINGERPRINT_TEMPLATE_JSON)
-        .map_err(|e| format!("rap_fingerprint_template.json 解析失败: {e}"))?;
-    let hex = v
-        .get("bodyUnmaskedHex")
-        .and_then(|x| x.as_str())
-        .ok_or_else(|| "rap_fingerprint_template.json 缺少 bodyUnmaskedHex".to_string())?;
-    decode_hex(hex)
+fn rap_fingerprint() -> Result<&'static [u8], String> {
+    static FP: std::sync::OnceLock<Result<Vec<u8>, String>> = std::sync::OnceLock::new();
+    let cached = FP.get_or_init(|| {
+        let v: serde_json::Value = serde_json::from_str(RAP_FINGERPRINT_TEMPLATE_JSON)
+            .map_err(|e| format!("rap_fingerprint_template.json 解析失败: {e}"))?;
+        let hex = v
+            .get("bodyUnmaskedHex")
+            .and_then(|x| x.as_str())
+            .ok_or_else(|| "rap_fingerprint_template.json 缺少 bodyUnmaskedHex".to_string())?;
+        decode_hex(hex)
+    });
+    cached.as_deref().map_err(|e| e.clone())
 }
 
 fn a1_of(session: &Session) -> Result<String, String> {
@@ -309,7 +313,7 @@ pub fn signed_request_params(
             None => {
                 let fp = rap_fingerprint()?;
                 let mut rng = RapRng::new();
-                build_rap(api, data, &fp, &mut rng)
+                build_rap(api, data, fp, &mut rng)
             }
         })
     } else {

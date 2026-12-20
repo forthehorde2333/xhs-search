@@ -129,6 +129,16 @@ fn safe_name_replaces_illegal_chars_and_truncates() {
     assert_eq!(safe_name(&long), "a".repeat(40));
     let cjk = "中".repeat(45);
     assert_eq!(safe_name(&cjk).chars().count(), 40);
+    // 截断按 UTF-16 code unit 对齐 JS slice(0, 40)：38 个 ASCII + emoji（2 units）正好 40。
+    let emoji = format!("{}😀{}", "a".repeat(38), "b".repeat(5));
+    let out = safe_name(&emoji);
+    assert_eq!(out.encode_utf16().count(), 40);
+    assert_eq!(out, format!("{}😀", "a".repeat(38)));
+    // 39 个 ASCII + emoji 会超过 40 units，emoji 被整体丢弃。
+    let emoji2 = format!("{}😀{}", "a".repeat(39), "b".repeat(5));
+    let out2 = safe_name(&emoji2);
+    assert_eq!(out2.encode_utf16().count(), 39);
+    assert_eq!(out2, "a".repeat(39));
 }
 
 #[test]

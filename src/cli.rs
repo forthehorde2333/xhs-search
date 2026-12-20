@@ -128,6 +128,26 @@ async fn fetch_image(client: &wreq::Client, url: &str) -> Result<Vec<u8>, String
     Ok(bytes.to_vec())
 }
 
+/// 图片文件名里的 id 净化：只保留 ASCII 字母数字、下划线与连字符，
+/// 其余字符（含路径分隔符、`..`、控制字符）替换为 `_`；空结果回退 `note`。
+fn safe_note_id_for_file(id: &str) -> String {
+    let out: String = id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if out.is_empty() || out.chars().all(|c| c == '_') {
+        "note".to_string()
+    } else {
+        out
+    }
+}
+
 /// 下载一张笔记的全部图片；返回写入成功的 (path, bytes)。
 async fn download_images(
     client: &wreq::Client,
@@ -136,11 +156,12 @@ async fn download_images(
     note_id: &str,
 ) -> Vec<(String, u64)> {
     let mut big: Vec<(String, u64)> = Vec::new();
+    let safe_id = safe_note_id_for_file(note_id);
     for (i, url) in images.iter().enumerate() {
         if url.is_empty() {
             continue;
         }
-        let dest = img_dir.join(format!("{note_id}-{:02}.webp", i + 1));
+        let dest = img_dir.join(format!("{safe_id}-{:02}.webp", i + 1));
         let bytes = match fetch_image(client, url).await {
             Ok(b) => b,
             Err(_) => continue,
@@ -414,6 +435,17 @@ mod tests {
         assert_eq!(missing.len(), 1, "{missing:?}");
         assert!(missing[0].contains("缺 gid"), "{missing:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn safe_note_id_for_file_rejects_path_separators() {
+        assert_eq!(safe_note_id_for_file("abc123"), "abc123");
+        assert_eq!(safe_note_id_for_file("../etc/passwd"), "___etc_passwd");
+        assert_eq!(safe_note_id_for_file("a\\b/c"), "a_b_c");
+        assert_eq!(safe_note_id_for_file(".."), "note");
+        assert_eq!(safe_note_id_for_file(""), "note");
+        let out = safe_note_id_for_file("66aa11bb22cc33dd44ee55ff");
+        assert_eq!(out, "66aa11bb22cc33dd44ee55ff");
     }
 
     #[test]

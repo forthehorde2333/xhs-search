@@ -10,6 +10,9 @@ use crate::session::Session;
 const COMMENT_PAGE_API: &str = "/api/sns/web/v2/comment/page";
 const COMMENT_SUB_API: &str = "/api/sns/web/v2/comment/sub/page";
 const IMAGE_FORMATS_JOINED: &str = "jpg,webp,avif";
+/// 分页上限：防止服务端 cursor 不前进或无限 has_more 时死循环。
+const MAX_COMMENT_PAGES: usize = 200;
+const MAX_SUB_COMMENT_PAGES: usize = 200;
 
 /// 楼中楼评论。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,6 +94,18 @@ fn cursor_of(data: &Value) -> Option<String> {
     }
 }
 
+/// 计算下一页 cursor：has_more 为 false、缺 cursor、或 cursor 不前进时返回 None（终止）。
+fn next_cursor(has_more: bool, data: Option<&Value>, cursor: &str) -> Option<String> {
+    if !has_more {
+        return None;
+    }
+    let next = data.and_then(cursor_of)?;
+    if next == cursor {
+        return None;
+    }
+    Some(next)
+}
+
 async fn expand_sub_comments(
     s: &mut Session,
     row: &mut Value,
@@ -110,7 +125,7 @@ async fn expand_sub_comments(
         .cloned()
         .unwrap_or_default();
     let mut cursor = text_of(obj.get("sub_comment_cursor"));
-    loop {
+    for _ in 0..MAX_SUB_COMMENT_PAGES {
         let query = urlencode(&[
             ("note_id", note_id),
             ("root_comment_id", root_id.as_str()),
@@ -136,15 +151,9 @@ async fn expand_sub_comments(
             .and_then(|d| d.get("has_more"))
             .and_then(|x| x.as_bool())
             .unwrap_or(false);
-        if !has_more {
-            break;
-        }
-        let Some(next) = data.and_then(cursor_of) else {
+        let Some(next) = next_cursor(has_more, data, &cursor) else {
             break;
         };
-        if next == cursor {
-            break;
-        }
         cursor = next;
     }
     if let Some(obj) = row.as_object_mut() {
@@ -161,7 +170,7 @@ pub async fn get_comments(s: &mut Session, url: &str) -> Result<Vec<Comment>, St
 
     let mut all_rows: Vec<Value> = Vec::new();
     let mut cursor = String::new();
-    loop {
+    for _ in 0..MAX_COMMENT_PAGES {
         let query = urlencode(&[
             ("note_id", note_id),
             ("cursor", cursor.as_str()),
@@ -185,6 +194,7 @@ pub async fn get_comments(s: &mut Session, url: &str) -> Result<Vec<Comment>, St
             .and_then(|d| d.get("has_more"))
             .and_then(|x| x.as_bool())
             .unwrap_or(false);
+        let next = next_cursor(has_more, data, &cursor);
         for c in comments {
             let mut row = c.clone();
             let sub_more = row
@@ -196,16 +206,40 @@ pub async fn get_comments(s: &mut Session, url: &str) -> Result<Vec<Comment>, St
             }
             all_rows.push(row);
         }
-        if !has_more {
-            break;
-        }
-        let Some(next) = data.and_then(cursor_of) else {
+        let Some(next) = next else {
             break;
         };
-        if next == cursor {
-            break;
-        }
         cursor = next;
     }
     Ok(map_comment_rows(&all_rows))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn next_cursor_terminates_on_no_more_missing_or_stuck_cursor() {
+        let d = json!({"cursor": "abc", "has_more": true});
+        assert_eq!(next_cursor(true, Some(&d), "prev").as_deref(), Some("abc"));
+        assert_eq!(next_cursor(false, Some(&d), "prev"), None);
+        assert_eq!(next_cursor(true, Some(&d), "abc"), None);
+        assert_eq!(next_cursor(true, Some(&json!({})), "prev"), None);
+        assert_eq!(next_cursor(true, Some(&json!({"cursor": ""})), "prev"), None);
+        assert_eq!(next_cursor(true, None, "prev"), None);
+    }
+
+    #[test]
+    fn cursor_of_handles_number_and_null() {
+        assert_eq!(cursor_of(&json!({"cursor": 123})).as_deref(), Some("123"));
+        assert_eq!(cursor_of(&json!({"cursor": null})), None);
+        assert_eq!(cursor_of(&json!({"cursor": ""})), None);
+    }
+
+    #[test]
+    fn page_limits_are_bounded() {
+        assert_eq!(MAX_COMMENT_PAGES, 200);
+        assert_eq!(MAX_SUB_COMMENT_PAGES, 200);
+    }
 }

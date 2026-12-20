@@ -773,7 +773,7 @@ impl LoginCtx {
         let data = sec_res.get("data").cloned().unwrap_or_else(|| json!({}));
         let sec_poison_id = data.get("secPoisonId").and_then(|v| v.as_str()).unwrap_or("").to_string();
         let scripting_code = data.get("data").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        if sec_poison_id.is_empty() || scripting_code.chars().count() < 1000 {
+        if sec_poison_id.is_empty() || scripting_code.encode_utf16().count() < 1000 {
             return Err("seccallback response is missing secPoisonId or program data".to_string());
         }
         let ua = release_str("userAgent", state::DEFAULT_USER_AGENT);
