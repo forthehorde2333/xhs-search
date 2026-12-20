@@ -2,7 +2,7 @@
 
 > **一个单文件 exe，把小红书当默认信息源之一，查人的真实经验。**
 
-`xhs-search-rs` 是 `xhs-search` 的 Rust 重写版：一个不依赖 Python、Node.js 或 Spider_XHS 源码的 Windows x64 命令行工具。下载一个 `xhs-search.exe` 就能搜索小红书笔记、抓取详情与全部评论（含楼中楼）、下载内容大图，并把结果落成可追溯的文件夹与 Markdown。
+`xhs-search-rs` 是 `xhs-search` 的 Rust 重写版：一个不依赖 Python、Node.js 或 Spider_XHS 源码的 Windows x64 命令行工具。下载一个 `xhs-search.exe` 就能搜索小红书笔记、抓取详情与全部评论（含楼中楼）、下载内容大图，并把结果落成可追溯的文件夹与 Markdown；也可用手机验证码登录刷新 cookies。
 
 适合场景：攻略、测评、避坑、消费决策、考试考证、生活技巧、真实报价——凡是答案主要在「别人的经验」里的问题。代码/API/官方规范/法律条文/医疗诊断这类必须权威出处的话题，它明确不做。
 
@@ -37,9 +37,10 @@ cargo build --release
 
 ```
 $XHS_HOME/
-├── bin/cookies.json   # 登录态（至少含 a1 与 web_session）
-├── spider/            # 仅 check 会检查；search/fetch 不读取
-└── <关键词>-<时间戳>/  # 每次搜索的落盘目录
+├── bin/cookies.json        # 登录态（至少含 a1 与 web_session）
+├── bin/.pending_login.json # login send 后暂存的待验证会话（verify 成功/失败后清除）
+├── spider/                 # 仅 check 会检查；search/fetch 不读取
+└── <关键词>-<时间戳>/       # 每次搜索的落盘目录
 ```
 
 换位置只需设一个环境变量：
@@ -56,10 +57,13 @@ $env:XHS_HOME = "<你的数据目录>"
 { "cookies": [ { "name": "a1", "value": "..." }, { "name": "web_session", "value": "..." } ] }
 ```
 
-两种准备方式：
+三种准备方式：
 
 - **从 xhs-search（Node + Python 版）复制**：如果本机已有 `~/.xhs-search/bin/cookies.json`，直接复制到本工具的 `XHS_HOME/bin/cookies.json` 即可，两个版本可以共用同一份登录态。
-- **等待 M4 的 `login` 子命令**：手机验证码登录（`login send` / `login verify`）在第二阶段提供；当前版本请先用上面的方式准备 cookies。
+- **用 `login` 子命令手机验证码登录**：先 `login send <手机号>` 发送验证码，再 `login verify <手机号> <验证码>` 完成登录，成功后自动写回 `$XHS_HOME/bin/cookies.json`（详见下方「用法」）。
+- **手工准备**：按上面的 JSON 格式写入 `a1` 与 `web_session`。
+
+> 验证码登录仅在本人账号使用。登录链路需要真实网络访问小红书接口，并用内嵌的 rquickjs 执行平台下发的 websectiga 脚本（不需要 Node.js / Python）；`login send` 与 `login verify` 均返回 JSON（`ok` / `msg` 等字段），退出码为 0，请以 `ok` 判断成败。
 
 > `$XHS_HOME/spider` **仅 `check` 需要**：`check` 会顺带检查 `spider/apis/xhs_pc_apis.py` 是否存在（沿用旧版目录结构的兼容检查）。`search` 与 `fetch` 不读取它；不跑 `check` 时可以不建 `spider/`。
 
@@ -86,9 +90,19 @@ $env:XHS_HOME = "<你的数据目录>"
 
 # 纯函数自检
 .\xhs-search.exe --selftest
+
+# 手机验证码登录（仅本人账号）：先发送验证码，再提交验证码
+.\xhs-search.exe login send <手机号>
+.\xhs-search.exe login verify <手机号> <验证码>
 ```
 
 提示：`fetch` 会逐条抓取，单条失败不会中断；长任务请放后台跑，再取输出。
+
+`login` 流程说明：
+
+1. `login send <手机号>` 发送验证码，返回 `{"ok":true,"msg":"验证码已发送"}`（或 `ok:false` + 原因），并把待验证会话暂存到 `$XHS_HOME/bin/.pending_login.json`。
+2. `login verify <手机号> <验证码>` 校验验证码并完成登录，成功后写回 `$XHS_HOME/bin/cookies.json` 并清除 pending 文件，返回 `{"ok":true,"msg":"登录成功","user":...,"red_id":...,"cookie_count":...}`。
+3. 仅支持 +86 手机号；`verify` 失败（验证码错误、接口异常、正式会话校验失败等）会清除 pending 会话，需要重新 `send`。`verify` 业务失败或正式会话校验不通过时返回 `{"ok":false,"msg":"验证失败: ..."}` 等；传输异常返回 `{"ok":false,"msg":"Error: ..."}`。
 
 退出码：
 
@@ -99,6 +113,7 @@ $env:XHS_HOME = "<你的数据目录>"
 | `--picks` 为空或越界 | 2 |
 | 搜索零结果 | 4 |
 | `fetch` 全部失败 | 1 |
+| `login send` / `login verify` | 始终 0（成败看输出 JSON 的 `ok`） |
 
 ## 输出结构
 
@@ -122,18 +137,18 @@ $env:XHS_HOME = "<你的数据目录>"
 - **需要有效 cookies**：至少包含 `a1` 与 `web_session`。登录过期时命令会报错退出（非 0），需要重新准备 cookies。
 - **风控与限流**：小号被限流是常态，别高频搜；搜索接口偶发卡到超时，换词或过一会儿再试。`-104` 表示账号本身没有搜索接口权限，换号，不是签名或 cookie 问题。
 - **视频笔记未覆盖**：本工具不处理视频（含字幕）。
-- **M4 登录是第二阶段**：`login send <手机号>` / `login verify <手机号> <验证码>` 尚未实现；当前版本需从 xhs-search 复制 cookies 或手工准备。
+- **手机验证码登录**：`login send <手机号>` / `login verify <手机号> <验证码>` 走真实网络，依赖内嵌 rquickjs 执行平台下发的 websectiga 脚本，需要用户本人在自己手机上接收验证码，仅支持 +86 手机号。`send` 成功后待验证会话写入 `$XHS_HOME/bin/.pending_login.json`；`verify` 成功才写回 `$XHS_HOME/bin/cookies.json` 并清除 pending。`verify` 失败会清除 pending 会话，需要重新 `send`；失败不会改动已有 cookies.json。
 - **评论接口偶发异常**：单条笔记失败会记入失败汇总并继续；全部失败才退出 1。
 - **关键词选择**：过长尾或零结果的关键词可能等到超时；用能搜到东西的短词，拿到列表后再筛。
 - **范围限制**：不做发布/点赞/收藏/关注，不做批量并发抓取，不做二维码登录。
 
 ## 与 xhs-search（Node + Python 版）的关系
 
-- **同源同接口**：本仓库是 `xhs-search` 的 Rust 重写版，CLI 语义（`search` / `fetch` / `check` / `--selftest`）、输出文本与落盘结构对齐公开版 `xhs-fetch.cjs`。
+- **同源同接口**：本仓库是 `xhs-search` 的 Rust 重写版，CLI 语义（`search` / `fetch` / `check` / `--selftest` / `login send` / `login verify`）、输出文本与落盘结构对齐公开版 `xhs-fetch.cjs`。
 - **共用数据目录**：两边都读 `XHS_HOME`（缺省 `~/.xhs-search`）下的 `bin/cookies.json`，格式一致，可以直接共用登录态与落盘目录。
 - **独立运行**：本版不需要 Python、Node.js、`spider-venv` 或 Spider_XHS 源码；`check` 对 `spider/apis/xhs_pc_apis.py` 的检查只是兼容旧目录，`search`/`fetch` 不读取它。
 - **数据来源**：`assets/` 中的签名常量与指纹模板参考自公开的 Spider_XHS 项目（MIT）与公开接口行为，仅用于兼容既有 xhs-search 的签名流程；本项目不打包 Spider_XHS 源码。
-- **迁移**：把原 `~/.xhs-search/bin/cookies.json` 复制到新位置即可；M4 完成后可用 `login` 子命令在工具内刷新 cookies。
+- **迁移**：把原 `~/.xhs-search/bin/cookies.json` 复制到新位置即可；也可直接用 `login send` / `login verify` 在工具内刷新 cookies。
 
 ## 免责声明
 
