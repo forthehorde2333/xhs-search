@@ -7,7 +7,7 @@ use crate::ds;
 use crate::session::Session;
 use crate::sign::mns::{PackInput, sign_mns0301};
 use crate::sign::rap::{RapRng, build_rap};
-use crate::sign::xs::{XsOptions, encode_xs};
+use crate::sign::xs::{XsOptions, encode_xs, x4_label};
 use crate::sign::xs_common::{XsCommonOptions, xs_common};
 use crate::signcfg::RAP_FINGERPRINT_TEMPLATE_JSON;
 use crate::state::{self, now_ms};
@@ -245,7 +245,7 @@ fn compute_xs(
         env_fp_tail: material.env_fp_tail,
     };
     let x3 = sign_mns0301(&p);
-    let x4 = if data.is_empty() { "" } else { "string" };
+    let x4 = x4_label(data);
     let opts = XsOptions {
         sign_version: Some(session.sign_version.clone()),
         app_id: Some(session.app_id.clone()),

@@ -1,6 +1,6 @@
 use serde_json::Value;
 use xhs_search_rs::sign::mns::{PackInput, sign_mns0301};
-use xhs_search_rs::sign::xs::{ALPHABET_XS, XsOptions, custom_b64_xs, encode_xs};
+use xhs_search_rs::sign::xs::{ALPHABET_XS, XsOptions, custom_b64_xs, encode_xs, x4_label};
 use xhs_search_rs::sign::xs_common::{XsCommonOptions, gens9, xs_common};
 
 fn golden() -> Value {
@@ -147,6 +147,16 @@ fn custom_b64_xs_matches_js() {
     assert_eq!(custom_b64_xs(&[1, 2, 3]), "ZcHe");
     assert_eq!(custom_b64_xs(&[0]), "ZZ==");
     assert_eq!(custom_b64_xs(&[255, 254]), "55h=");
+}
+
+#[test]
+fn x4_label_matches_sign_js_typeof_rule() {
+    assert_eq!(x4_label(""), "");
+    assert_eq!(x4_label(r#"{"a":1}"#), "object");
+    assert_eq!(x4_label(r#"[1,2]"#), "object");
+    assert_eq!(x4_label("plain"), "string");
+    assert_eq!(x4_label("123"), "string");
+    assert_eq!(x4_label("null"), "string");
 }
 
 #[test]

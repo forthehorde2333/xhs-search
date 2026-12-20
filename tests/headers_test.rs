@@ -6,6 +6,31 @@ use xhs_search_rs::headers::*;
 use xhs_search_rs::http;
 use xhs_search_rs::session::*;
 use xhs_search_rs::sign::state::b1_reference;
+use xhs_search_rs::sign::xs::ALPHABET_XS;
+
+fn xs_x4(xs: &str) -> String {
+    let body = xs.strip_prefix("XYS_").expect("XYS_ prefix");
+    let mut rev = [0u8; 256];
+    for (i, &c) in ALPHABET_XS.iter().enumerate() {
+        rev[c as usize] = i as u8;
+    }
+    let mut out = Vec::new();
+    for chunk in body.as_bytes().chunks(4) {
+        let a = rev[chunk[0] as usize] as u32;
+        let b = rev[chunk[1] as usize] as u32;
+        let c = if chunk[2] == b'=' { 0 } else { rev[chunk[2] as usize] as u32 };
+        let d = if chunk[3] == b'=' { 0 } else { rev[chunk[3] as usize] as u32 };
+        out.push(((a << 2) | (b >> 4)) as u8);
+        if chunk[2] != b'=' {
+            out.push((((b & 0x0f) << 4) | (c >> 2)) as u8);
+        }
+        if chunk[3] != b'=' {
+            out.push((((c & 0x03) << 6) | d) as u8);
+        }
+    }
+    let v: serde_json::Value = serde_json::from_slice(&out).expect("x-s json");
+    v["x4"].as_str().unwrap_or("").to_string()
+}
 
 fn fixed_session() -> Session {
     let cookies = vec![
@@ -312,9 +337,39 @@ fn accept_encoding_header_matches_enabled_decoders() {
 }
 
 #[test]
+fn signed_x4_label_object_string_and_empty_get() {
+    let mut s = fixed_session();
+    let mut ov = fixed_overrides();
+    // 不覆盖 x-s，走真实 compute_xs 以验证 x4 标签
+    ov.xs = None;
+    // POST JSON object body → x4 = "object"
+    let (h, _) = signed_request_params(
+        &mut s,
+        "/api/sns/web/v2/search/notes",
+        r#"{"keyword":"k","page":1}"#,
+        "POST",
+        &ov,
+    )
+    .unwrap();
+    assert_eq!(xs_x4(value(&h, "x-s")), "object");
+    // 非 JSON 字符串 body → x4 = "string"
+    let (h, _) = signed_request_params(
+        &mut s,
+        "/api/sns/web/v1/note/like",
+        "not-json-string",
+        "POST",
+        &ov,
+    )
+    .unwrap();
+    assert_eq!(xs_x4(value(&h, "x-s")), "string");
+    // 空 GET → x4 = ""
+    let (h, _) = signed_request_params(&mut s, "/api/sns/web/v2/user/me", "", "GET", &ov).unwrap();
+    assert_eq!(xs_x4(value(&h, "x-s")), "");
+}
+
+#[test]
 fn build_client_enables_decompression_features() {
     let client = http::build_client().expect("client");
     let _ = client;
     let _ = http::DEFAULT_TIMEOUT;
 }
-

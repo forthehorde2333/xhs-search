@@ -77,7 +77,7 @@ async fn cmd_login(env: Option<&str>, argv: &[String]) -> i32 {
             let msg: String = e.chars().take(300).collect();
             emit_json(&serde_json::json!({
                 "ok": false,
-                "msg": format!("RuntimeError: {msg}")
+                "msg": format!("Error: {msg}")
             }));
         }
     }

@@ -6,8 +6,8 @@ use rand::{RngExt, TryRng};
 use serde_json::json;
 use xhs_search_rs::crypto::a1::{A1_CHARSET, crc32_ieee, generate_a1, web_id};
 use xhs_search_rs::login::{
-    PendingLogin, build_login_headers, login_verify, map_user_me_guest, read_pending,
-    serialize_cookies_json, write_pending,
+    PendingLogin, build_login_headers, clear_pending_state, login_verify, map_user_me_guest,
+    pending_path, read_pending, serialize_cookies_json, write_pending,
 };
 use xhs_search_rs::sign::mns::{PackInput, sign_mns0101, sign_mns0201, sign_mns0301};
 use xhs_search_rs::websectiga::generate_websectiga;
@@ -180,7 +180,7 @@ fn build_login_headers_post_order_with_trace() {
 }
 
 #[test]
-fn build_login_headers_get_drops_content_type_and_cookie_when_none() {
+fn build_login_headers_get_drops_content_type_and_requires_cookie() {
     let headers = pairs(&[
         ("sec-ch-ua-platform", "\"Windows\""),
         ("referer", "https://www.xiaohongshu.com/"),
@@ -200,21 +200,61 @@ fn build_login_headers_get_drops_content_type_and_cookie_when_none() {
         ("x-xray-traceid", "xray"),
         ("x-b3-traceid", "b3"),
     ]);
-    let h = build_login_headers(&headers, None, "get").unwrap();
+    let h = build_login_headers(&headers, Some("a1=v"), "get").unwrap();
     assert_eq!(
         names(&h),
         vec![
             "sec-ch-ua-platform", "referer", "sec-ch-ua", "x-xray-traceid",
             "sec-ch-ua-mobile", "x-t", "x-b3-traceid", "x-s-common", "user-agent",
-            "accept", "x-s", "accept-encoding", "accept-language", "origin",
-            "priority", "sec-fetch-dest", "sec-fetch-mode", "sec-fetch-site",
+            "accept", "x-s", "accept-encoding", "accept-language", "cookie",
+            "origin", "priority", "sec-fetch-dest", "sec-fetch-mode", "sec-fetch-site",
         ]
     );
-    assert!(value(&h, "cookie").is_empty());
+    assert_eq!(value(&h, "cookie"), "a1=v");
+    // signed 类请求缺 cookie 必须报契约错误（仅 navigation 允许无 cookie）
+    for kind in ["get", "post"] {
+        let err = build_login_headers(&headers, None, kind).unwrap_err();
+        assert!(err.contains("missing") && err.contains("cookie"), "{kind}: {err}");
+    }
     // post kind 但无 content-type：从 order 中移除，不报错
     let h2 = build_login_headers(&headers, Some("a1=v"), "post").unwrap();
     assert!(!names(&h2).contains(&"content-type"));
     assert_eq!(value(&h2, "cookie"), "a1=v");
+}
+
+#[test]
+fn login_header_signed_kinds_require_cookie() {
+    let base = pairs(&[
+        ("sec-ch-ua-platform", "\"Windows\""),
+        ("referer", "https://www.xiaohongshu.com/"),
+        ("sec-ch-ua", "ua"),
+        ("sec-ch-ua-mobile", "?0"),
+        ("x-t", "1"),
+        ("x-s-common", "c"),
+        ("user-agent", "u"),
+        ("accept", "a"),
+        ("content-type", "ct"),
+        ("x-s", "s"),
+        ("accept-language", "zh-CN,zh;q=0.9"),
+        ("origin", "https://www.xiaohongshu.com"),
+        ("priority", "u=1, i"),
+        ("sec-fetch-dest", "empty"),
+        ("sec-fetch-mode", "cors"),
+        ("sec-fetch-site", "same-site"),
+        ("x-xray-traceid", "xray"),
+        ("x-b3-traceid", "b3"),
+    ]);
+    let err = build_login_headers(&base, None, "post").unwrap_err();
+    assert!(err.contains("cookie"), "post: {err}");
+    assert!(build_login_headers(&base, Some("a1=v"), "post").is_ok());
+    let get_base: Vec<(String, String)> = base
+        .iter()
+        .filter(|(k, _)| k != "content-type")
+        .cloned()
+        .collect();
+    let err = build_login_headers(&get_base, None, "get").unwrap_err();
+    assert!(err.contains("cookie"), "get: {err}");
+    assert!(build_login_headers(&get_base, Some("a1=v"), "get").is_ok());
 }
 
 #[test]
@@ -374,6 +414,24 @@ fn websectiga_runs_offline_fixture() {
 }
 
 #[test]
+fn websectiga_realistic_jsvmp_matches_reference_cli() {
+    // 对比参考 websectiga_cli.js 在同一脚本/UA/平台/页面上跑出的确定性结果
+    // （期望值由参考 CLI 离线生成，未联网；输入见 tests/fixtures/websectiga_realistic.js）。
+    let js = include_str!("fixtures/websectiga_realistic.js");
+    let token = generate_websectiga(
+        js,
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36",
+        "Win32",
+        "https://www.xiaohongshu.com/explore",
+    )
+    .unwrap();
+    assert_eq!(
+        token,
+        "cb1e6cf51a467c6a0abfb6130abfb6130de48ddd26ac018c865aa39ed210bb4f"
+    );
+}
+
+#[test]
 fn login_verify_without_pending_returns_json() {
     let dir = std::env::temp_dir().join(format!("xhs-login-verify-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -385,5 +443,39 @@ fn login_verify_without_pending_returns_json() {
     .unwrap();
     assert_eq!(res["ok"], json!(false));
     assert_eq!(res["msg"], json!("没有待验证的登录会话，先跑 send"));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn login_signing_tier_selection_matches_reference_profiles() {
+    use xhs_search_rs::state::{login_mns_profile, resolve_mns_tier};
+    // 冷启动 security 接口走 0201，登录/激活走 0101，指纹就绪后统一 0301。
+    assert_eq!(resolve_mns_tier("/api/sec/v1/scripting", false), "0201");
+    assert_eq!(resolve_mns_tier("/api/redcaptcha/v2/getconfig", false), "0201");
+    assert_eq!(resolve_mns_tier("/data/sem_sdk", false), "0201");
+    assert_eq!(resolve_mns_tier("/api/sns/web/v1/login/activate", false), "0101");
+    assert_eq!(resolve_mns_tier("/api/sns/web/v2/user/me", false), "0101");
+    assert_eq!(resolve_mns_tier("/api/sec/v1/scripting", true), "0301");
+    assert_eq!(login_mns_profile("security_initial").unwrap().tier, "0201");
+    assert_eq!(login_mns_profile("security_callback").unwrap().tier, "0101");
+    assert_eq!(login_mns_profile("activate").unwrap().tier, "0101");
+    assert_eq!(login_mns_profile("webprofile").unwrap().tier, "0301");
+    assert!(login_mns_profile("unknown").is_err());
+}
+
+#[test]
+fn clear_pending_state_removes_pending_file_idempotently() {
+    let dir = std::env::temp_dir().join(format!("xhs-login-clear-{}", std::process::id()));
+    let paths = xhs_search_rs::config::resolve_paths(Some(dir.to_str().unwrap()));
+    let path = pending_path(&paths);
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut cookies = IndexMap::new();
+    cookies.insert("a1".to_string(), "v".to_string());
+    write_pending(&path, &PendingLogin { phone: "13800000000".to_string(), cookies }).unwrap();
+    assert!(path.exists());
+    clear_pending_state(Some(dir.to_str().unwrap()));
+    assert!(!path.exists());
+    // 文件不存在时也幂等成功
+    clear_pending_state(Some(dir.to_str().unwrap()));
     std::fs::remove_dir_all(&dir).ok();
 }

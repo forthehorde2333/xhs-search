@@ -5,7 +5,6 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use base64::Engine as _;
 use indexmap::IndexMap;
@@ -87,11 +86,6 @@ pub struct PendingLogin {
     pub cookies: IndexMap<String, String>,
 }
 
-/// 登录客户端（对外暴露 session，内部状态由 `login_send`/`login_verify` 驱动）。
-pub struct LoginApi {
-    pub session: Session,
-}
-
 /// 读写 pending 文件。
 pub fn pending_path(paths: &Paths) -> PathBuf {
     paths.root.join("bin").join(PENDING_FILE)
@@ -152,12 +146,12 @@ pub fn map_user_me_guest(v: &Value) -> bool {
 
 fn header_order(kind: &str) -> (&'static [&'static str], &'static [&'static str]) {
     match kind {
-        "honeypot" => (&HONEYPOT_ORDER, &["cookie"]),
-        "security" => (&SECURITY_ORDER, &["cookie"]),
-        "sem" => (&SEM_ORDER, &["cookie"]),
-        "get" => (&SIGNED_GET_ORDER, &["cookie"]),
+        "honeypot" => (&HONEYPOT_ORDER, &[]),
+        "security" => (&SECURITY_ORDER, &[]),
+        "sem" => (&SEM_ORDER, &[]),
+        "get" => (&SIGNED_GET_ORDER, &[]),
         "navigation" => (&NAVIGATION_ORDER, &["cookie"]),
-        _ => (&SIGNED_POST_ORDER, &["cookie"]),
+        _ => (&SIGNED_POST_ORDER, &[]),
     }
 }
 
@@ -288,11 +282,7 @@ fn urlencode_params(params: &[(&str, &str)]) -> String {
 }
 
 fn cookie_get(session: &Session, name: &str) -> Option<String> {
-    session
-        .cookies
-        .iter()
-        .find(|c| c.name == name)
-        .map(|c| c.value.clone())
+    cookie_get_from(&session.cookies, name)
 }
 
 fn cookie_set(session: &mut Session, name: &str, value: &str) {
@@ -401,8 +391,6 @@ impl LoginCtx {
             return Ok(v.clone());
         }
         let loadts = self.session.loadts;
-        let offset = reference_release();
-        let _ = offset;
         let profile: Value = serde_json::from_str(REFERENCE_PROFILE_JSON).expect("invalid reference_profile.json");
         let gen_offset = profile
             .get("b1Profiles")
@@ -544,7 +532,7 @@ impl LoginCtx {
             "0301" => sign_mns0301(&pack),
             other => return Err(format!("unsupported mns tier: {other}")),
         };
-        let x4 = if data.is_empty() { "" } else { "string" };
+        let x4 = crate::sign::xs::x4_label(data);
         let md5_full_hex = md5_hex_of(&format!("{api}{data}"));
         let md5_full_bytes = {
             let mut out = Vec::with_capacity(16);
@@ -877,15 +865,9 @@ impl LoginCtx {
         let cookie = wire_cookie_for_url(&self.session, &url);
         let wire = build_login_headers(&headers, Some(&cookie), "security")?;
         let client = self.session.client.clone();
-        let raw = match http::send_request(&client, "POST", &url, &wire, Some(&body), None).await {
-            Ok(r) => r,
-            Err(_) => return Ok(None),
-        };
+        let raw = http::send_request(&client, "POST", &url, &wire, Some(&body), None).await?;
         self.merge_response(&raw, &url).await;
-        let res = match parse_response_json(&raw, "webprofile") {
-            Ok(v) => v,
-            Err(_) => return Ok(None),
-        };
+        let res = parse_response_json(&raw, "webprofile")?;
         let success_true = res.get("success").and_then(|v| v.as_bool()) == Some(true);
         let code_zero = res.get("code").and_then(|v| v.as_i64()) == Some(0);
         if resp_ok(raw.status) && (success_true || code_zero) {
@@ -1166,9 +1148,4 @@ fn cookie_get_from(cookies: &[CookiePair], name: &str) -> Option<String> {
 pub fn clear_pending_state(env: Option<&str>) {
     let paths = resolve_paths(env);
     clear_pending(&paths);
-}
-
-#[allow(dead_code)]
-fn _unused_timeout() -> Duration {
-    Duration::from_secs(30)
 }

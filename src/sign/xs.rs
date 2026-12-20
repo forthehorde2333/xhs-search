@@ -46,6 +46,20 @@ pub fn custom_b64_xs(bytes: &[u8]) -> String {
     out
 }
 
+/// 计算 x-s 的 x4 标签，对齐 `sign.js` 的
+/// `dataIn == null || dataIn === '' ? '' : (typeof dataIn === 'object' ? 'object' : 'string')`。
+/// Rust 侧签名入参是序列化后的字符串：空数据（GET）为 `""`，JSON object 为 `"object"`，
+/// 其余非空字符串为 `"string"`。
+pub fn x4_label(data: &str) -> &'static str {
+    if data.is_empty() {
+        return "";
+    }
+    match serde_json::from_str::<serde_json::Value>(data) {
+        Ok(serde_json::Value::Object(_)) | Ok(serde_json::Value::Array(_)) => "object",
+        _ => "string",
+    }
+}
+
 fn non_empty_or(v: &Option<String>, fallback: &str) -> String {
     match v {
         Some(s) if !s.is_empty() => s.clone(),

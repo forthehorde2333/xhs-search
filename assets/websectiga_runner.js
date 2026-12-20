@@ -162,15 +162,14 @@
     return [Ctor, instance];
   }
   function defineReadonly(proto, values) {
-    for (var key in values) {
-      if (!Object.prototype.hasOwnProperty.call(values, key)) continue;
+    Object.keys(values).forEach(function (key) {
       var value = values[key];
       Object.defineProperty(proto, key, {
         get: env.setFuncNative(function get() { return value; }, 'get ' + key, 0),
         enumerable: true,
         configurable: true,
       });
-    }
+    });
   }
 
   var winPair = nativeInstance('Window');
