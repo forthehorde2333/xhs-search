@@ -8,7 +8,7 @@ name = "xhs-search"
 path = "src/main.rs"
 
 [dependencies]
-wreq = "0.16"
+wreq = { version = "0.16", features = ["gzip", "brotli", "zstd", "deflate"] }
 wreq-util = "0.2"
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }

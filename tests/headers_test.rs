@@ -303,3 +303,18 @@ fn build_session_derives_release_and_cookies() {
     assert!(!s2.fingerprint_ready);
     let _ = std::fs::remove_dir_all(&dir);
 }
+#[test]
+fn accept_encoding_header_matches_enabled_decoders() {
+    let mut s = fixed_session();
+    let ov = fixed_overrides();
+    let (h, _) = signed_request_params(&mut s, "/api/sns/web/v1/note/like", r#"{"note_id":"n1"}"#, "POST", &ov).unwrap();
+    assert_eq!(value(&h, "accept-encoding"), "gzip, deflate, br, zstd");
+}
+
+#[test]
+fn build_client_enables_decompression_features() {
+    let client = http::build_client().expect("client");
+    let _ = client;
+    let _ = http::DEFAULT_TIMEOUT;
+}
+

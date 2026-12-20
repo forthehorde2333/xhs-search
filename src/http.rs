@@ -3,10 +3,8 @@
 use std::future::Future;
 use std::time::Duration;
 
-use crate::config::cookie_header;
 use crate::headers::{SignOverrides, base_origin, host_of, signed_request_params};
 use crate::session::{Session, merge_response_cookies};
-use crate::state::now_ms;
 
 /// 业务请求默认超时。
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -26,31 +24,6 @@ pub fn build_client() -> Result<wreq::Client, String> {
         .timeout(DEFAULT_TIMEOUT)
         .build()
         .map_err(|e| format!("wreq client 构造失败: {e}"))
-}
-
-fn decode_content(raw: &[u8], encoding: &str) -> Result<Vec<u8>, String> {
-    use std::io::Read;
-    let enc = encoding.trim().to_ascii_lowercase();
-    match enc.as_str() {
-        "" | "identity" => Ok(raw.to_vec()),
-        "gzip" | "x-gzip" => {
-            let mut out = Vec::new();
-            flate2::read::GzDecoder::new(raw)
-                .read_to_end(&mut out)
-                .map_err(|e| format!("gzip 解压失败: {e}"))?;
-            Ok(out)
-        }
-        "deflate" => {
-            let mut out = Vec::new();
-            flate2::read::ZlibDecoder::new(raw)
-                .read_to_end(&mut out)
-                .map_err(|e| format!("deflate 解压失败: {e}"))?;
-            Ok(out)
-        }
-        other => Err(format!(
-            "不支持的响应压缩编码 {other}（wreq 未启用 br/zstd 解压 feature）"
-        )),
-    }
 }
 
 /// 解析 Set-Cookie 响应头为 (name, value) 列表。
@@ -111,18 +84,24 @@ pub async fn send_request(
         .iter()
         .filter_map(|v| v.to_str().ok().map(|s| s.to_string()))
         .collect();
-    let encoding = resp
+    // wreq 已启用 gzip/deflate/br/zstd 解压 feature，响应体由 wreq 自动解码；
+    // 若仍带 content-encoding，说明压缩格式未在 feature 中启用，明确报错。
+    let remaining_encoding = resp
         .headers()
         .get("content-encoding")
         .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_string();
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty() && s != "identity");
+    if let Some(enc) = remaining_encoding {
+        return Err(format!(
+            "响应仍为压缩编码 {enc}（wreq 解压 feature 未覆盖），{method} {url}"
+        ));
+    }
     let raw = resp
         .bytes()
         .await
         .map_err(|e| format!("读取响应失败 {method} {url}: {e}"))?;
-    let decoded = decode_content(&raw, &encoding)?;
-    let body = String::from_utf8_lossy(&decoded).into_owned();
+    let body = String::from_utf8_lossy(&raw).into_owned();
     let refs: Vec<&str> = set_cookie_vals.iter().map(|s| s.as_str()).collect();
     let set_cookies = parse_set_cookies(&refs);
     Ok(RawResponse {
@@ -237,13 +216,3 @@ pub fn get_json(session: &mut Session, api: &str) -> Result<serde_json::Value, S
 
 /// 让 http 模块也能直接调用 bootstrap，方便 Task 6 引用。
 pub use crate::session::bootstrap;
-
-/// 内部辅助：当前时间（毫秒），供请求侧复用。
-pub fn current_ms() -> u64 {
-    now_ms()
-}
-
-/// 测试/调试用：把 cookie 列表拼成头。
-pub fn cookie_header_of(cookies: &[crate::config::CookiePair]) -> String {
-    cookie_header(cookies)
-}

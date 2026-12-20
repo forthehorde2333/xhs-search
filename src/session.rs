@@ -1,7 +1,6 @@
 //! 会话状态：cookies、host cookies、签名上下文与 bootstrap。
 
 use std::collections::HashMap;
-use std::time::Duration;
 
 use crate::config::{CookiePair, Paths, cookie_header, read_cookies, resolve_paths};
 use crate::http;
@@ -185,6 +184,3 @@ pub async fn bootstrap(session: &mut Session) -> Result<(), String> {
     session.user_id = Some(uid.to_string());
     Ok(())
 }
-
-/// 供 http.rs 使用：超时常量集中。
-pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);

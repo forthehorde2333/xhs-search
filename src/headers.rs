@@ -160,16 +160,18 @@ fn random_bytes<const N: usize>() -> [u8; N] {
 }
 
 fn random_hex(len: usize) -> String {
-    let bytes = random_bytes::<8>();
     let mut out = String::with_capacity(len);
     while out.len() < len {
-        for b in bytes {
+        let mut buf = [0u8; 8];
+        rand::fill(&mut buf);
+        for b in buf {
             out.push_str(&format!("{b:02x}"));
             if out.len() >= len {
                 break;
             }
         }
     }
+    out.truncate(len);
     out
 }
 
@@ -267,11 +269,11 @@ pub fn signed_request_params(
     let has_rap = needs_rap(api);
     let has_xy = needs_xy(api);
 
+    let a1 = a1_of(session)?;
     session.seq = session.seq.wrapping_add(1);
     let now = now_ms();
     let xt = overrides.xt.clone().unwrap_or_else(|| now.to_string());
     let ts = xt.parse::<u64>().unwrap_or(now);
-    let a1 = a1_of(session)?;
     let b3 = overrides
         .b3trace
         .clone()
