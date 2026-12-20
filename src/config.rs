@@ -131,6 +131,6 @@ mod tests {
     #[test]
     fn empty_env_falls_back_to_default_home() {
         assert!(resolve_home(Some("")).ends_with(".xhs-search"));
-        assert!(resolve_home(None).is_absolute() || resolve_home(None).starts_with("."));
+        assert!(resolve_home(None).ends_with(".xhs-search"));
     }
 }

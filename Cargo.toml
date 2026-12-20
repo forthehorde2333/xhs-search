@@ -3,6 +3,10 @@ name = "xhs-search-rs"
 version = "0.1.0"
 edition = "2024"
 
+[[bin]]
+name = "xhs-search"
+path = "src/main.rs"
+
 [dependencies]
 wreq = "0.16"
 wreq-util = "0.2"
