@@ -37,7 +37,7 @@ cargo build --release
 
 ```
 $XHS_HOME/
-├── bin/cookies.json        # 登录态（至少含 a1 与 web_session）
+├── bin/cookies.json        # 登录态（至少含 a1、web_session、gid）
 ├── bin/.pending_login.json # login send 后暂存的待验证会话（verify 成功/失败后清除）
 ├── spider/                 # 仅 check 会检查；search/fetch 不读取
 └── <关键词>-<时间戳>/       # 每次搜索的落盘目录
@@ -51,17 +51,17 @@ $env:XHS_HOME = "<你的数据目录>"
 
 ### 2. 准备 `$XHS_HOME/bin/cookies.json`
 
-文件里是登录后的 cookie 列表，至少包含 `a1` 与 `web_session`（`web_session` 是 HttpOnly，浏览器 `document.cookie` 读不到）：
+文件里是登录后的 cookie 列表，至少包含 `a1`、`web_session` 与 `gid`（`web_session` 是 HttpOnly，浏览器 `document.cookie` 读不到）。`gid` 是内容接口 `mns0301` 所需的环境指纹；缺 `gid` 时搜索会退到 `0101` 档位并报错「首版只支持 mns0301」：
 
 ```json
-{ "cookies": [ { "name": "a1", "value": "..." }, { "name": "web_session", "value": "..." } ] }
+{ "cookies": [ { "name": "a1", "value": "..." }, { "name": "web_session", "value": "..." }, { "name": "gid", "value": "..." } ] }
 ```
 
 三种准备方式：
 
 - **从 xhs-search（Node + Python 版）复制**：如果本机已有 `~/.xhs-search/bin/cookies.json`，直接复制到本工具的 `XHS_HOME/bin/cookies.json` 即可，两个版本可以共用同一份登录态。
 - **用 `login` 子命令手机验证码登录**：先 `login send <手机号>` 发送验证码，再 `login verify <手机号> <验证码>` 完成登录，成功后自动写回 `$XHS_HOME/bin/cookies.json`（详见下方「用法」）。
-- **手工准备**：按上面的 JSON 格式写入 `a1` 与 `web_session`。
+- **手工准备**：按上面的 JSON 格式写入 `a1`、`web_session` 与 `gid`。
 
 > 验证码登录仅在本人账号使用。登录链路需要真实网络访问小红书接口，并用内嵌的 rquickjs 执行平台下发的 websectiga 脚本（不需要 Node.js / Python）；`login send` 与 `login verify` 均返回 JSON（`ok` / `msg` 等字段），退出码为 0，请以 `ok` 判断成败。
 
@@ -134,7 +134,7 @@ $env:XHS_HOME = "<你的数据目录>"
 
 ## 已知边界
 
-- **需要有效 cookies**：至少包含 `a1` 与 `web_session`。登录过期时命令会报错退出（非 0），需要重新准备 cookies。
+- **需要有效 cookies**：至少包含 `a1`、`web_session` 与 `gid`（`gid` 是内容接口 `mns0301` 所需；缺 `gid` 时搜索退到 `0101` 档位并报「首版只支持 mns0301」，退出 1）。登录过期时命令会报错退出（非 0），需要重新准备 cookies。
 - **风控与限流**：小号被限流是常态，别高频搜；搜索接口偶发卡到超时，换词或过一会儿再试。`-104` 表示账号本身没有搜索接口权限，换号，不是签名或 cookie 问题。
 - **视频笔记未覆盖**：本工具不处理视频（含字幕）。
 - **手机验证码登录**：`login send <手机号>` / `login verify <手机号> <验证码>` 走真实网络，依赖内嵌 rquickjs 执行平台下发的 websectiga 脚本，需要用户本人在自己手机上接收验证码，仅支持 +86 手机号。`send` 成功后待验证会话写入 `$XHS_HOME/bin/.pending_login.json`；`verify` 成功才写回 `$XHS_HOME/bin/cookies.json` 并清除 pending。`verify` 失败会清除 pending 会话，需要重新 `send`；失败不会改动已有 cookies.json。

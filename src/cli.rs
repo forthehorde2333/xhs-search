@@ -266,9 +266,8 @@ pub async fn cmd_fetch(env: Option<&str>, dir: &str, picks: &str) -> i32 {
     if bad.len() == picks.len() { 1 } else { 0 }
 }
 
-/// 只检查依赖是否就位（不联网）；缺件也退出 0。
-pub fn cmd_check(env: Option<&str>) -> i32 {
-    let paths = resolve_paths(env);
+/// 收集缺件清单：源码文件、cookies.json 及必需 cookie（a1 / web_session / gid）。
+fn missing_deps(paths: &crate::config::Paths) -> Vec<String> {
     let mut missing: Vec<String> = Vec::new();
     let api_file = paths.spider.join("apis").join("xhs_pc_apis.py");
     if !api_file.exists() {
@@ -286,10 +285,20 @@ pub fn cmd_check(env: Option<&str>) -> i32 {
                 if !has("web_session") {
                     missing.push(format!("cookies: {}（缺 web_session）", paths.cookie.display()));
                 }
+                if !has("gid") {
+                    missing.push(format!("cookies: {}（缺 gid）", paths.cookie.display()));
+                }
             }
             Err(e) => missing.push(format!("cookies: {}（{e}）", paths.cookie.display())),
         }
     }
+    missing
+}
+
+/// 只检查依赖是否就位（不联网）；缺件也退出 0。
+pub fn cmd_check(env: Option<&str>) -> i32 {
+    let paths = resolve_paths(env);
+    let missing = missing_deps(&paths);
     if missing.is_empty() {
         println!("[check] 依赖就位（源码 + cookies）");
     } else {
@@ -363,4 +372,61 @@ pub fn selftest() -> i32 {
     );
     println!("[xhs-search] selftest OK");
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Paths;
+    use std::path::PathBuf;
+
+    fn tmp_home(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "xhs-search-rs-cli-check-{}-{}",
+            tag,
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("spider").join("apis")).unwrap();
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        std::fs::write(dir.join("spider").join("apis").join("xhs_pc_apis.py"), "").unwrap();
+        dir
+    }
+
+    fn paths_of(dir: &Path) -> Paths {
+        Paths {
+            root: dir.to_path_buf(),
+            spider: dir.join("spider"),
+            cookie: dir.join("bin").join("cookies.json"),
+        }
+    }
+
+    #[test]
+    fn check_reports_missing_gid() {
+        let dir = tmp_home("missing-gid");
+        let paths = paths_of(&dir);
+        std::fs::write(
+            &paths.cookie,
+            r#"{"cookies":[{"name":"a1","value":"v1"},{"name":"web_session","value":"v2"}]}"#,
+        )
+        .unwrap();
+        let missing = missing_deps(&paths);
+        assert_eq!(missing.len(), 1, "{missing:?}");
+        assert!(missing[0].contains("缺 gid"), "{missing:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn check_passes_with_a1_web_session_and_gid() {
+        let dir = tmp_home("complete");
+        let paths = paths_of(&dir);
+        std::fs::write(
+            &paths.cookie,
+            r#"{"cookies":[{"name":"a1","value":"v1"},{"name":"web_session","value":"v2"},{"name":"gid","value":"v3"}]}"#,
+        )
+        .unwrap();
+        let missing = missing_deps(&paths);
+        assert!(missing.is_empty(), "{missing:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
