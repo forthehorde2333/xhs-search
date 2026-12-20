@@ -1,10 +1,12 @@
 pub mod api;
 pub mod cli;
 pub mod config;
+pub mod crypto;
 pub mod ds;
 pub mod headers;
 pub mod http;
 pub mod output;
+pub mod profile;
 pub mod session;
 pub mod sign;
 pub mod signcfg;
