@@ -527,9 +527,9 @@ impl LoginCtx {
             env_fp_tail: material.env_fp_tail,
         };
         let x3 = match resolved_tier.as_str() {
-            "0101" => sign_mns0101(&pack),
-            "0201" => sign_mns0201(&pack),
-            "0301" => sign_mns0301(&pack),
+            "0101" => sign_mns0101(&pack)?,
+            "0201" => sign_mns0201(&pack)?,
+            "0301" => sign_mns0301(&pack)?,
             other => return Err(format!("unsupported mns tier: {other}")),
         };
         let x4 = crate::sign::xs::x4_label(data);

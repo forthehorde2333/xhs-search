@@ -372,15 +372,15 @@ fn golden_pack() -> PackInput {
 fn mns_tiers_match_node_golden() {
     let p = golden_pack();
     assert_eq!(
-        sign_mns0301(&p),
+        sign_mns0301(&p).unwrap(),
         "mns0301_gRaKqMGsr9G+yqvhot0idENGtT2zR85V17jxYiAI2jnr7I4d8TeNYUbXJntIopnFJtr6mVNJ1VSkIYT3VuvfziE416Fw+edyFW+tVtyWIKTBwKDIAKGUCtI+aIq3dla8Neet158nUoBiW8P4Zo8IsC/fyXMSCGVf0mZwdGQNmoEjNv=="
     );
     assert_eq!(
-        sign_mns0101(&p),
+        sign_mns0101(&p).unwrap(),
         "mns0101_u1ti7uK/QZeGRR4EkzpPRgzoQ5EHzp8Hoa8GhpTdbvFGjYOOgTETSTTccM7mZaXLaoDxwBCSPlWZWNR2Oyfe5tRgSCC8ePDvC+Ybim9nIYLICSJd137WE4EEFE2h+M6PSJwdg0HZjpId66S1TktNFIugvLdM0EZvH0dyoI9c37Pofv+4ej"
     );
     assert_eq!(
-        sign_mns0201(&p),
+        sign_mns0201(&p).unwrap(),
         "mns0201_0V/YrJU3cM+BflQxDfoyik/7r2A2KCOo7DkglhrS2a5BJDqNVxYFVXCUZU14mY9UeYH4b4WulzPWt8pJ8zQZuSahuoiChdtiCtinksXmjqZylrQBg+9W36cp/ppaPGSgL9isq6CuO3R6zk7te1FU+MnADyKA+ZcoNe+PKz7uR39yDBOHCqLv89=="
     );
 }

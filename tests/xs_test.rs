@@ -60,7 +60,7 @@ fn sign_full_golden_parity() {
     let g = golden();
     let sf = &g["signFull"];
     let p = golden_input();
-    let x3 = sign_mns0301(&p);
+    let x3 = sign_mns0301(&p).unwrap();
     assert_eq!(x3, g["sign0301"].as_str().unwrap());
     assert_eq!(x3, sf["x3"].as_str().unwrap());
     // x5 = md5(api + data) 的十六进制串

@@ -244,7 +244,7 @@ fn compute_xs(
         env_const: material.env_const,
         env_fp_tail: material.env_fp_tail,
     };
-    let x3 = sign_mns0301(&p);
+    let x3 = sign_mns0301(&p)?;
     let x4 = x4_label(data);
     let opts = XsOptions {
         sign_version: Some(session.sign_version.clone()),

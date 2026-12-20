@@ -154,7 +154,10 @@ pub fn base58_custom(bytes: &[u8]) -> String {
 }
 
 /// 明文打包（对应 mns.js 的 packPlaintext()）。
-pub fn pack_plaintext(p: &PackInput) -> Vec<u8> {
+///
+/// 来自 cookies / 环境的可变字段（a1、appId、deviceTag）长度超 255 时返回 Err，
+/// 不 panic；常量表本身仍用 assert 守住。
+pub fn pack_plaintext(p: &PackInput) -> Result<Vec<u8>, String> {
     let version = p.version;
     let v_key = (version & 0xff) as u8;
     // mns.js: `String(p.appId || 'xhs-pc-web')` 与 `String(p.deviceTag || p.dsn || 'a3')`。
@@ -199,21 +202,27 @@ pub fn pack_plaintext(p: &PackInput) -> Vec<u8> {
     // mns.js 用 `p.a1.length`（JS 字符串长度，UTF-16 code units）作长度字节，
     // 随后写入 UTF-8 字节；ASCII a1 时二者相等。
     let a1_len = p.a1.encode_utf16().count();
-    assert!(a1_len <= 255, "mns a1 too long");
+    if a1_len > 255 {
+        return Err(format!("mns a1 too long: {a1_len} > 255"));
+    }
     out.push(a1_len as u8);
     out.extend_from_slice(p.a1.as_bytes());
     let app_bytes = app_id.as_bytes();
-    assert!(app_bytes.len() <= 255, "mns appId too long");
+    if app_bytes.len() > 255 {
+        return Err(format!("mns appId too long: {} > 255", app_bytes.len()));
+    }
     out.push(app_bytes.len() as u8);
     out.extend_from_slice(app_bytes);
     out.extend_from_slice(&env_fp(v_key, &p.env_fp_tail));
     let tag_bytes = device_tag.as_bytes();
-    assert!(tag_bytes.len() <= 255, "mns deviceTag too long");
+    if tag_bytes.len() > 255 {
+        return Err(format!("mns deviceTag too long: {} > 255", tag_bytes.len()));
+    }
     out.push(tag_bytes.len() as u8);
     out.extend_from_slice(tag_bytes);
     out.push(16);
     out.extend_from_slice(&ds_sig);
-    out
+    Ok(out)
 }
 
 fn keystream() -> &'static [u8] {
@@ -230,17 +239,18 @@ fn keystream() -> &'static [u8] {
 }
 
 /// mns0301 签名：`"mns0301_" + base64_custom(pack ^ KEYSTREAM)`。
-pub fn sign_mns0301(p: &PackInput) -> String {
-    let plain = pack_plaintext(p);
+pub fn sign_mns0301(p: &PackInput) -> Result<String, String> {
+    let plain = pack_plaintext(p)?;
     let ks = keystream();
-    assert!(
-        plain.len() <= ks.len(),
-        "mns keystream too short: {} < {}",
-        ks.len(),
-        plain.len()
-    );
+    if plain.len() > ks.len() {
+        return Err(format!(
+            "mns keystream too short: {} < {}",
+            ks.len(),
+            plain.len()
+        ));
+    }
     let cipher: Vec<u8> = plain.iter().enumerate().map(|(i, b)| b ^ ks[i]).collect();
-    format!("mns0301_{}", base64_custom(&cipher))
+    Ok(format!("mns0301_{}", base64_custom(&cipher)))
 }
 
 fn keystream_0101() -> &'static [u8] {
@@ -257,17 +267,18 @@ fn keystream_0101() -> &'static [u8] {
 }
 
 /// mns0101 签名：`"mns0101_" + base58_custom(pack ^ MNS0101_KEYSTREAM)`。
-pub fn sign_mns0101(p: &PackInput) -> String {
-    let plain = pack_plaintext(p);
+pub fn sign_mns0101(p: &PackInput) -> Result<String, String> {
+    let plain = pack_plaintext(p)?;
     let ks = keystream_0101();
-    assert!(
-        plain.len() <= ks.len(),
-        "mns0101 keystream too short: {} < {}",
-        ks.len(),
-        plain.len()
-    );
+    if plain.len() > ks.len() {
+        return Err(format!(
+            "mns0101 keystream too short: {} < {}",
+            ks.len(),
+            plain.len()
+        ));
+    }
     let cipher: Vec<u8> = plain.iter().enumerate().map(|(i, b)| b ^ ks[i]).collect();
-    format!("mns0101_{}", base58_custom(&cipher))
+    Ok(format!("mns0101_{}", base58_custom(&cipher)))
 }
 
 const MNS0201_DELTA: u32 = 1_013_904_243;
@@ -358,8 +369,8 @@ fn encrypt_0201(pack: &[u8]) -> Vec<u8> {
 }
 
 /// mns0201 签名：`"mns0201_" + base64_custom(xxtea(pack))`。
-pub fn sign_mns0201(p: &PackInput) -> String {
-    let plain = pack_plaintext(p);
+pub fn sign_mns0201(p: &PackInput) -> Result<String, String> {
+    let plain = pack_plaintext(p)?;
     let cipher = encrypt_0201(&plain);
-    format!("mns0201_{}", base64_custom(&cipher))
+    Ok(format!("mns0201_{}", base64_custom(&cipher)))
 }
