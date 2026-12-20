@@ -6,7 +6,7 @@
 use md5::{Digest, Md5};
 use std::sync::OnceLock;
 
-use crate::signcfg::MNS_KEYSTREAMS_JSON;
+use crate::signcfg::{MNS_0101_KEYSTREAM_JSON, MNS_KEYSTREAMS_JSON};
 
 /// mns0301 自定义 Base64 字母表（与 mns.js 的 ALPHABET 一致）。
 pub const ALPHABET: &[u8; 64] = b"MfgqrsbcyzPQRStuvC7mn501HIJBo2DEFTKdeNOwxWXYZap89+/A4UVLhijkl63G";
@@ -241,4 +241,125 @@ pub fn sign_mns0301(p: &PackInput) -> String {
     );
     let cipher: Vec<u8> = plain.iter().enumerate().map(|(i, b)| b ^ ks[i]).collect();
     format!("mns0301_{}", base64_custom(&cipher))
+}
+
+fn keystream_0101() -> &'static [u8] {
+    static KEYSTREAM: OnceLock<Vec<u8>> = OnceLock::new();
+    KEYSTREAM.get_or_init(|| {
+        let v: serde_json::Value =
+            serde_json::from_str(MNS_0101_KEYSTREAM_JSON).expect("invalid mns_0101_keystream.json");
+        let b64 = v["b64"].as_str().expect("mns_0101_keystream.json missing b64");
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .expect("invalid mns0101 keystream base64")
+    })
+}
+
+/// mns0101 签名：`"mns0101_" + base58_custom(pack ^ MNS0101_KEYSTREAM)`。
+pub fn sign_mns0101(p: &PackInput) -> String {
+    let plain = pack_plaintext(p);
+    let ks = keystream_0101();
+    assert!(
+        plain.len() <= ks.len(),
+        "mns0101 keystream too short: {} < {}",
+        ks.len(),
+        plain.len()
+    );
+    let cipher: Vec<u8> = plain.iter().enumerate().map(|(i, b)| b ^ ks[i]).collect();
+    format!("mns0101_{}", base58_custom(&cipher))
+}
+
+const MNS0201_DELTA: u32 = 1_013_904_243;
+const MNS0201_KEY_STR: &str = "e6483ca2a1eed5e3";
+
+fn to_words_le(bytes: &[u8], include_length: bool) -> Vec<u32> {
+    let e = bytes.len();
+    let mut a = e >> 2;
+    if e & 3 != 0 {
+        a += 1;
+    }
+    let mut t = vec![0u32; if include_length { a + 1 } else { a }];
+    if include_length {
+        t[a] = e as u32;
+    }
+    for (o, &b) in bytes.iter().enumerate() {
+        t[o >> 2] |= (b as u32) << ((o & 3) << 3);
+    }
+    t
+}
+
+fn from_words_le(r: &[u32], include_length: bool) -> Vec<u8> {
+    let t = r.len();
+    let mut a = t << 2;
+    if include_length {
+        let e = r[t - 1] as usize;
+        a -= 4;
+        if e < a.saturating_sub(3) || e > a {
+            return Vec::new();
+        }
+        a = e;
+    }
+    let mut f = vec![0u8; a];
+    for (i, slot) in f.iter_mut().enumerate() {
+        *slot = ((r[i >> 2] >> ((i & 3) << 3)) & 0xff) as u8;
+    }
+    f
+}
+
+fn mns_key_words() -> [u32; 4] {
+    let mut kb = MNS0201_KEY_STR.as_bytes().to_vec();
+    if kb.len() < 16 {
+        kb.resize(16, 0);
+    }
+    let words = to_words_le(&kb, false);
+    let mut out = [0u32; 4];
+    for (i, slot) in out.iter_mut().enumerate() {
+        *slot = words.get(i).copied().unwrap_or(0);
+    }
+    out
+}
+
+fn xxtea_mx(sum: u32, y: u32, z: u32, p: usize, e: u32, k: &[u32; 4]) -> u32 {
+    let idx = ((p & 3) as u32 ^ e) as usize;
+    ((z >> 5) ^ (y << 2)).wrapping_add((y >> 3) ^ (z << 4))
+        ^ (sum ^ y).wrapping_add(k[idx] ^ z)
+}
+
+fn xxtea_encrypt(v: &mut [u32], k: &[u32; 4]) {
+    let n = v.len();
+    if n < 2 {
+        return;
+    }
+    let nn = n - 1;
+    let mut rounds = 6 + 52 / n as u32;
+    let mut sum: u32 = 0;
+    let mut z = v[nn];
+    while rounds > 0 {
+        rounds -= 1;
+        sum = sum.wrapping_add(MNS0201_DELTA);
+        let e = (sum >> 2) & 3;
+        for p in 0..nn {
+            let y = v[p + 1];
+            v[p] = v[p].wrapping_add(xxtea_mx(sum, y, z, p, e, k));
+            z = v[p];
+        }
+        let y = v[0];
+        v[nn] = v[nn].wrapping_add(xxtea_mx(sum, y, z, nn, e, k));
+        z = v[nn];
+    }
+}
+
+fn encrypt_0201(pack: &[u8]) -> Vec<u8> {
+    let kw = mns_key_words();
+    let mut words = to_words_le(pack, true);
+    xxtea_encrypt(&mut words, &kw);
+    from_words_le(&words, false)
+}
+
+/// mns0201 签名：`"mns0201_" + base64_custom(xxtea(pack))`。
+pub fn sign_mns0201(p: &PackInput) -> String {
+    let plain = pack_plaintext(p);
+    let cipher = encrypt_0201(&plain);
+    format!("mns0201_{}", base64_custom(&cipher))
 }

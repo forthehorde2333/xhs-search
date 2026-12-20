@@ -23,7 +23,8 @@ pub fn extract_dsl(script: &str) -> Option<String> {
         .and_then(|c| c.get(1).map(|m| m.as_str().to_string()))
 }
 
-fn fetch_dsl(session: &Session) -> Result<String, String> {
+/// 用指定客户端 GET ds 接口并提取 getdss() 值（供登录链路无 session 状态时使用）。
+pub fn fetch_dsl_with_client(client: &wreq::Client) -> Result<String, String> {
     let headers = vec![
         ("user-agent".to_string(), DS_UA.to_string()),
         (
@@ -32,9 +33,8 @@ fn fetch_dsl(session: &Session) -> Result<String, String> {
         ),
         ("accept".to_string(), "*/*".to_string()),
     ];
-    let client = session.client.clone();
     let raw = http::block_on(http::send_request(
-        &client,
+        client,
         "GET",
         DS_URL,
         &headers,
@@ -45,6 +45,11 @@ fn fetch_dsl(session: &Session) -> Result<String, String> {
         return Err(format!("ds 接口 HTTP {}", raw.status));
     }
     extract_dsl(&raw.body).ok_or_else(|| "ds 响应未匹配 getdss() 模式".to_string())
+}
+
+fn fetch_dsl(session: &Session) -> Result<String, String> {
+    let client = session.client.clone();
+    fetch_dsl_with_client(&client)
 }
 
 /// 返回 dsl_pair（dsllt;dsl）。dsl 未取或过期时拉取 ds 接口；

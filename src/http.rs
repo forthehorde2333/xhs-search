@@ -26,6 +26,16 @@ pub fn build_client() -> Result<wreq::Client, String> {
         .map_err(|e| format!("wreq client 构造失败: {e}"))
 }
 
+/// 构造不跟随重定向的客户端（登录导航请求 `allow_redirects=False` 使用）。
+pub fn build_client_no_redirect() -> Result<wreq::Client, String> {
+    wreq::Client::builder()
+        .emulation(wreq_util::Emulation::Chrome149)
+        .timeout(DEFAULT_TIMEOUT)
+        .redirect(wreq::redirect::Policy::none())
+        .build()
+        .map_err(|e| format!("wreq client 构造失败: {e}"))
+}
+
 /// 解析 Set-Cookie 响应头为 (name, value) 列表。
 pub fn parse_set_cookies(values: &[&str]) -> Vec<(String, String)> {
     let mut out = Vec::new();
