@@ -36,6 +36,35 @@ pub fn build_client_no_redirect() -> Result<wreq::Client, String> {
         .map_err(|e| format!("wreq client 构造失败: {e}"))
 }
 
+/// 脱敏 URL：保留 scheme://host/path，query 的每个值替换为 `***`，去掉 fragment。
+/// 用于错误消息，避免把 `code` / `phone` / `xsec_token` 等敏感参数写进日志或 stdout。
+pub fn redact_url(url: &str) -> String {
+    let no_frag = url.split('#').next().unwrap_or(url);
+    match no_frag.split_once('?') {
+        Some((base, query)) => {
+            let pairs: Vec<String> = query
+                .split('&')
+                .filter(|kv| !kv.is_empty())
+                .map(|kv| {
+                    let key = kv.split('=').next().unwrap_or("");
+                    format!("{key}=***")
+                })
+                .collect();
+            if pairs.is_empty() {
+                base.to_string()
+            } else {
+                format!("{base}?{}", pairs.join("&"))
+            }
+        }
+        None => no_frag.to_string(),
+    }
+}
+
+/// 把错误文本里出现的完整 URL 替换成脱敏 URL（wreq 的 Display 会附带 `for uri (...)`）。
+fn scrub_url(text: &str, url: &str, safe: &str) -> String {
+    text.replace(url, safe)
+}
+
 /// 解析 Set-Cookie 响应头为 (name, value) 列表。
 pub fn parse_set_cookies(values: &[&str]) -> Vec<(String, String)> {
     let mut out = Vec::new();
@@ -60,6 +89,7 @@ pub async fn send_request(
     body: Option<&str>,
     timeout: Option<Duration>,
 ) -> Result<RawResponse, String> {
+    let safe_url = redact_url(url);
     let m = wreq::Method::from_bytes(method.as_bytes())
         .map_err(|e| format!("非法 HTTP 方法 {method}: {e}"))?;
     let mut hmap = wreq::header::HeaderMap::new();
@@ -86,7 +116,10 @@ pub async fn send_request(
     let resp = rb
         .send()
         .await
-        .map_err(|e| format!("请求失败 {method} {url}: {e}"))?;
+        .map_err(|e| {
+            let detail = scrub_url(&e.to_string(), url, &safe_url);
+            format!("请求失败 {method} {safe_url}: {detail}")
+        })?;
     let status = resp.status().as_u16();
     let set_cookie_vals: Vec<String> = resp
         .headers()
@@ -104,13 +137,16 @@ pub async fn send_request(
         .filter(|s| !s.is_empty() && s != "identity");
     if let Some(enc) = remaining_encoding {
         return Err(format!(
-            "响应仍为压缩编码 {enc}（wreq 解压 feature 未覆盖），{method} {url}"
+            "响应仍为压缩编码 {enc}（wreq 解压 feature 未覆盖），{method} {safe_url}"
         ));
     }
     let raw = resp
         .bytes()
         .await
-        .map_err(|e| format!("读取响应失败 {method} {url}: {e}"))?;
+        .map_err(|e| {
+            let detail = scrub_url(&e.to_string(), url, &safe_url);
+            format!("读取响应失败 {method} {safe_url}: {detail}")
+        })?;
     let body = String::from_utf8_lossy(&raw).into_owned();
     let refs: Vec<&str> = set_cookie_vals.iter().map(|s| s.as_str()).collect();
     let set_cookies = parse_set_cookies(&refs);
@@ -130,13 +166,14 @@ fn full_url(api: &str) -> String {
 }
 
 fn parse_json_body(status: u16, body: &str, url: &str) -> Result<serde_json::Value, String> {
+    let safe_url = redact_url(url);
     if status < 200 || status >= 300 {
         let snippet: String = body.chars().take(200).collect();
-        return Err(format!("HTTP {status} {url}: {snippet}"));
+        return Err(format!("HTTP {status} {safe_url}: {snippet}"));
     }
     serde_json::from_str(body).map_err(|e| {
         let snippet: String = body.chars().take(200).collect();
-        format!("JSON 解析失败 {url}: {e}; body={snippet}")
+        format!("JSON 解析失败 {safe_url}: {e}; body={snippet}")
     })
 }
 
@@ -226,3 +263,45 @@ pub fn get_json(session: &mut Session, api: &str) -> Result<serde_json::Value, S
 
 /// 让 http 模块也能直接调用 bootstrap，方便 Task 6 引用。
 pub use crate::session::bootstrap;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redact_url_masks_query_values_and_fragment() {
+        let u = "https://edith.xiaohongshu.com/api/sns/web/v1/login/check_code?phone=13800138000&zone=86&code=123456#frag";
+        let safe = redact_url(u);
+        assert_eq!(
+            safe,
+            "https://edith.xiaohongshu.com/api/sns/web/v1/login/check_code?phone=***&zone=***&code=***"
+        );
+        assert!(!safe.contains("13800138000"));
+        assert!(!safe.contains("123456"));
+        assert!(!safe.contains("frag"));
+        assert_eq!(redact_url("https://example.com/a/b"), "https://example.com/a/b");
+        assert_eq!(redact_url("https://example.com/a?x=1"), "https://example.com/a?x=***");
+    }
+
+    #[test]
+    fn parse_json_body_error_hides_query_secret() {
+        let url = "https://edith.xiaohongshu.com/api/sns/web/v1/login/check_code?phone=13800138000&code=123456";
+        let err = parse_json_body(500, "oops", url).unwrap_err();
+        assert!(!err.contains("123456"), "{err}");
+        assert!(!err.contains("13800138000"), "{err}");
+        assert!(err.contains("code=***"), "{err}");
+        let err = parse_json_body(200, "not-json", url).unwrap_err();
+        assert!(!err.contains("123456"), "{err}");
+        assert!(err.contains("code=***"), "{err}");
+    }
+
+    #[test]
+    fn scrub_url_replaces_wreq_uri_echo() {
+        let url = "https://edith.xiaohongshu.com/api/x?code=123456";
+        let safe = redact_url(url);
+        let detail = format!("error sending request for uri ({url}): timeout");
+        let scrubbed = scrub_url(&detail, url, &safe);
+        assert!(!scrubbed.contains("123456"), "{scrubbed}");
+        assert!(scrubbed.contains("code=***"), "{scrubbed}");
+    }
+}
