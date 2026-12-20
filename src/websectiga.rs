@@ -97,7 +97,11 @@ pub fn generate_websectiga_with_timeout(
     });
     let token = result?;
     if !is_valid_websectiga(&token) {
-        return Err(format!("websectiga runtime output invalid: {token}"));
+        let preview: String = token.chars().take(8).collect();
+        return Err(format!(
+            "websectiga runtime output invalid (len={}, prefix={preview}...)",
+            token.len()
+        ));
     }
     Ok(token)
 }

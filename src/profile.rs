@@ -47,8 +47,11 @@ impl Default for ProfileOptions {
     }
 }
 
-fn reference_profile() -> Value {
-    serde_json::from_str(REFERENCE_PROFILE_JSON).expect("invalid reference_profile.json")
+fn reference_profile() -> &'static Value {
+    static REFERENCE: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    REFERENCE.get_or_init(|| {
+        serde_json::from_str(REFERENCE_PROFILE_JSON).expect("invalid reference_profile.json")
+    })
 }
 
 /// 与 Python `normalize_ets_timestamp` 一致：末位为 1 时加 1。
@@ -145,7 +148,10 @@ pub fn build_profile_fields(opts: &ProfileOptions) -> Result<IndexMap<String, Va
     let default_seed = profile_reference
         .get("i12Seed")
         .and_then(|v| v.as_u64())
-        .unwrap_or(70);
+        .ok_or_else(|| "webProfile reference i12Seed is missing".to_string())?;
+    if default_seed > 255 {
+        return Err("webProfile reference i12Seed must be in [0, 255]".to_string());
+    }
     let i12_seed = opts.i12_seed.map(|v| v as u64).unwrap_or(default_seed);
     if i12_seed > 255 {
         return Err("integer option must be in [0, 255]".to_string());
@@ -153,7 +159,10 @@ pub fn build_profile_fields(opts: &ProfileOptions) -> Result<IndexMap<String, Va
     let default_fi = profile_reference
         .get("telemetryFi")
         .and_then(|v| v.as_u64())
-        .unwrap_or(326);
+        .ok_or_else(|| "webProfile reference telemetryFi is missing".to_string())?;
+    if default_fi > 1_000_000 {
+        return Err("webProfile reference telemetryFi must be in [0, 1000000]".to_string());
+    }
     let telemetry_fi = opts.telemetry_fi.map(|v| v as u64).unwrap_or(default_fi);
     if telemetry_fi > 1_000_000 {
         return Err("integer option must be in [0, 1000000]".to_string());
@@ -173,7 +182,22 @@ pub fn build_profile_fields(opts: &ProfileOptions) -> Result<IndexMap<String, Va
     let dynamic_indexes: Vec<u8> = profile_reference
         .get("i12DynamicIndexes")
         .and_then(|v| v.as_array())
-        .map(|a| a.iter().filter_map(|x| x.as_u64().map(|n| n as u8)).collect())
+        .map(|a| {
+            a.iter()
+                .map(|x| {
+                    let n = x.as_u64().ok_or_else(|| {
+                        "webProfile reference i12DynamicIndexes must be unsigned integers".to_string()
+                    })?;
+                    if n > 255 {
+                        return Err(format!(
+                            "webProfile reference i12DynamicIndexes entry out of range: {n} > 255"
+                        ));
+                    }
+                    Ok(n as u8)
+                })
+                .collect::<Result<Vec<u8>, String>>()
+        })
+        .transpose()?
         .unwrap_or_else(|| DEFAULT_I12_DYNAMIC_INDEXES.to_vec());
     let x83_template = fields
         .get("x83")
