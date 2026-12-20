@@ -1,0 +1,249 @@
+//! wreq HTTP 客户端与 JSON 请求封装。
+
+use std::future::Future;
+use std::time::Duration;
+
+use crate::config::cookie_header;
+use crate::headers::{SignOverrides, base_origin, host_of, signed_request_params};
+use crate::session::{Session, merge_response_cookies};
+use crate::state::now_ms;
+
+/// 业务请求默认超时。
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// 原始响应。
+#[derive(Debug, Clone)]
+pub struct RawResponse {
+    pub status: u16,
+    pub body: String,
+    pub set_cookies: Vec<(String, String)>,
+}
+
+/// 构造 wreq 客户端：Chrome149 模拟 + 30s 超时。
+pub fn build_client() -> Result<wreq::Client, String> {
+    wreq::Client::builder()
+        .emulation(wreq_util::Emulation::Chrome149)
+        .timeout(DEFAULT_TIMEOUT)
+        .build()
+        .map_err(|e| format!("wreq client 构造失败: {e}"))
+}
+
+fn decode_content(raw: &[u8], encoding: &str) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let enc = encoding.trim().to_ascii_lowercase();
+    match enc.as_str() {
+        "" | "identity" => Ok(raw.to_vec()),
+        "gzip" | "x-gzip" => {
+            let mut out = Vec::new();
+            flate2::read::GzDecoder::new(raw)
+                .read_to_end(&mut out)
+                .map_err(|e| format!("gzip 解压失败: {e}"))?;
+            Ok(out)
+        }
+        "deflate" => {
+            let mut out = Vec::new();
+            flate2::read::ZlibDecoder::new(raw)
+                .read_to_end(&mut out)
+                .map_err(|e| format!("deflate 解压失败: {e}"))?;
+            Ok(out)
+        }
+        other => Err(format!(
+            "不支持的响应压缩编码 {other}（wreq 未启用 br/zstd 解压 feature）"
+        )),
+    }
+}
+
+/// 解析 Set-Cookie 响应头为 (name, value) 列表。
+pub fn parse_set_cookies(values: &[&str]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for v in values {
+        let first = v.split(';').next().unwrap_or("").trim();
+        if let Some((name, value)) = first.split_once('=') {
+            let name = name.trim();
+            if !name.is_empty() {
+                out.push((name.to_string(), value.trim().to_string()));
+            }
+        }
+    }
+    out
+}
+
+/// 发一次 HTTP 请求；headers 顺序按传入顺序写入 wire。
+pub async fn send_request(
+    client: &wreq::Client,
+    method: &str,
+    url: &str,
+    headers: &[(String, String)],
+    body: Option<&str>,
+    timeout: Option<Duration>,
+) -> Result<RawResponse, String> {
+    let m = wreq::Method::from_bytes(method.as_bytes())
+        .map_err(|e| format!("非法 HTTP 方法 {method}: {e}"))?;
+    let mut hmap = wreq::header::HeaderMap::new();
+    let mut orig = wreq::header::OrigHeaderMap::new();
+    for (k, v) in headers {
+        let name = wreq::header::HeaderName::from_bytes(k.as_bytes())
+            .map_err(|e| format!("非法请求头名 {k}: {e}"))?;
+        let val = wreq::header::HeaderValue::from_str(v)
+            .map_err(|e| format!("非法请求头值 {k}: {e}"))?;
+        hmap.append(name, val);
+        orig.insert(k.clone());
+    }
+    let mut rb = client
+        .request(m, url)
+        .default_headers(false)
+        .headers(hmap)
+        .orig_headers(orig);
+    if let Some(t) = timeout {
+        rb = rb.timeout(t);
+    }
+    if let Some(b) = body {
+        rb = rb.body(b.to_string());
+    }
+    let resp = rb
+        .send()
+        .await
+        .map_err(|e| format!("请求失败 {method} {url}: {e}"))?;
+    let status = resp.status().as_u16();
+    let set_cookie_vals: Vec<String> = resp
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|v| v.to_str().ok().map(|s| s.to_string()))
+        .collect();
+    let encoding = resp
+        .headers()
+        .get("content-encoding")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let raw = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("读取响应失败 {method} {url}: {e}"))?;
+    let decoded = decode_content(&raw, &encoding)?;
+    let body = String::from_utf8_lossy(&decoded).into_owned();
+    let refs: Vec<&str> = set_cookie_vals.iter().map(|s| s.as_str()).collect();
+    let set_cookies = parse_set_cookies(&refs);
+    Ok(RawResponse {
+        status,
+        body,
+        set_cookies,
+    })
+}
+
+fn full_url(api: &str) -> String {
+    if api.starts_with("http://") || api.starts_with("https://") {
+        api.to_string()
+    } else {
+        format!("{}{}", base_origin(api), api)
+    }
+}
+
+fn parse_json_body(status: u16, body: &str, url: &str) -> Result<serde_json::Value, String> {
+    if status < 200 || status >= 300 {
+        let snippet: String = body.chars().take(200).collect();
+        return Err(format!("HTTP {status} {url}: {snippet}"));
+    }
+    serde_json::from_str(body).map_err(|e| {
+        let snippet: String = body.chars().take(200).collect();
+        format!("JSON 解析失败 {url}: {e}; body={snippet}")
+    })
+}
+
+/// 发送签名请求并返回 JSON（异步）。
+pub async fn request_json_async(
+    session: &mut Session,
+    api: &str,
+    data: &str,
+    method: &str,
+) -> Result<serde_json::Value, String> {
+    let overrides = SignOverrides::default();
+    let (headers, body) = signed_request_params(session, api, data, method, &overrides)?;
+    let url = full_url(api);
+    let client = session.client.clone();
+    let host = host_of(&url);
+    let body_opt = if method.eq_ignore_ascii_case("GET") {
+        None
+    } else {
+        Some(body.as_str())
+    };
+    let raw = send_request(&client, method, &url, &headers, body_opt, None).await?;
+    if !raw.set_cookies.is_empty() {
+        merge_response_cookies(session, &raw.set_cookies, &host);
+    }
+    parse_json_body(raw.status, &raw.body, &url)
+}
+
+/// GET 并解析 JSON（异步）。
+pub async fn get_json_async(session: &mut Session, api: &str) -> Result<serde_json::Value, String> {
+    request_json_async(session, api, "", "GET").await
+}
+
+/// POST 并解析 JSON（异步）。
+pub async fn post_json_async(
+    session: &mut Session,
+    api: &str,
+    data_json: &str,
+) -> Result<serde_json::Value, String> {
+    request_json_async(session, api, data_json, "POST").await
+}
+
+/// 把异步 future 同步执行：兼容无 runtime、current-thread 与 multi-thread 上下文。
+pub fn block_on<F, T>(fut: F) -> T
+where
+    F: Future<Output = T> + Send,
+    T: Send,
+{
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) => match handle.runtime_flavor() {
+            tokio::runtime::RuntimeFlavor::MultiThread => {
+                tokio::task::block_in_place(|| handle.block_on(fut))
+            }
+            _ => std::thread::scope(|scope| {
+                scope
+                    .spawn(|| {
+                        tokio::runtime::Builder::new_current_thread()
+                            .enable_all()
+                            .build()
+                            .expect("build tokio current_thread runtime")
+                            .block_on(fut)
+                    })
+                    .join()
+                    .expect("block_on thread panicked")
+            }),
+        },
+        Err(_) => tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("build tokio current_thread runtime")
+            .block_on(fut),
+    }
+}
+
+/// POST JSON 字符串并返回解析后的 JSON。
+pub fn post_json(
+    session: &mut Session,
+    api: &str,
+    data_json: &str,
+) -> Result<serde_json::Value, String> {
+    block_on(post_json_async(session, api, data_json))
+}
+
+/// GET 并返回解析后的 JSON。
+pub fn get_json(session: &mut Session, api: &str) -> Result<serde_json::Value, String> {
+    block_on(get_json_async(session, api))
+}
+
+/// 让 http 模块也能直接调用 bootstrap，方便 Task 6 引用。
+pub use crate::session::bootstrap;
+
+/// 内部辅助：当前时间（毫秒），供请求侧复用。
+pub fn current_ms() -> u64 {
+    now_ms()
+}
+
+/// 测试/调试用：把 cookie 列表拼成头。
+pub fn cookie_header_of(cookies: &[crate::config::CookiePair]) -> String {
+    cookie_header(cookies)
+}
