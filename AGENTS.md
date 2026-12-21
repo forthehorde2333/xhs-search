@@ -9,7 +9,6 @@ xhs-search-rs 是 xhs-search 的 Rust 单文件 exe 重写版（Windows x64，�
 
 ## 构建环境
 - `cargo build --release`，产物 `target/release/xhs-search.exe` 或 `target/x86_64-pc-windows-msvc/release/xhs-search.exe`；`wreq` / `btls-sys` 需要 libclang、nasm、cmake
-- 本机：按上面通用方式设置即可
 - 通用：设 `LIBCLANG_PATH` 指向 LLVM 的 libclang 目录，确保 `nasm`、`cmake` 在 `PATH`（安装 LLVM/NASM，或用 `cargo install cmake` 等）
 
 ## 测试与验收
