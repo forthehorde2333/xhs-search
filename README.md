@@ -18,7 +18,7 @@
 
 两种方式任选其一：
 
-1. **下载预编译的 `xhs-search.exe`**（发布页提供时），放到任意目录即可使用。
+1. **下载预编译的 `xhs-search.exe`**（Releases 页）：放到任意目录，并加入 `PATH`（Windows 示例：`setx PATH "%PATH%;<安装目录>"` 后重开终端，或系统环境变量界面添加）。安装后运行 `xhs-search.exe check` 自检依赖与 cookies、`xhs-search.exe --selftest` 自检纯函数（不联网）。
 2. **从源码构建**（需要 Rust 工具链）：
 
 ```bash
