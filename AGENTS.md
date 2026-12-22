@@ -1,6 +1,6 @@
 # AGENTS.md
 
-xhs-search-rs 是 xhs-search 的 Rust 单文件 exe 重写版（Windows x64，不依赖 Python/Node/Spider_XHS），支持 search / fetch / check / --selftest / login send / login verify。
+xhs-search 是小红书搜索的 Rust 单文件 exe（Windows x64，不依赖 Python/Node/Spider_XHS）（Windows x64，不依赖 Python/Node/Spider_XHS），支持 search / fetch / check / --selftest / login send / login verify。
 
 ## 结构
 - `src/`：`cli.rs`、`config.rs`、`http.rs`、`headers.rs`、`session.rs`、`ds.rs`、`login.rs`、`profile.rs`、`websectiga.rs`、`state.rs`、`signcfg.rs`、`output.rs`；`sign/`（mns、xs、xs_common、b1、rap、aes、deflate、state）；`crypto/`（a1、des、ssk）；`api/`（search / feed / comment / user）

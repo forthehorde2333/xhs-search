@@ -1,5 +1,5 @@
-use xhs_search_rs::cli::{cmd_check, cmd_fetch, cmd_search, selftest};
-use xhs_search_rs::login::{clear_pending_state, login_send, login_verify};
+use xhs_search::cli::{cmd_check, cmd_fetch, cmd_search, selftest};
+use xhs_search::login::{clear_pending_state, login_send, login_verify};
 
 #[tokio::main]
 async fn main() {

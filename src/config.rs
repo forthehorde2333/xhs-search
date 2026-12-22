@@ -82,7 +82,7 @@ mod tests {
     use super::*;
 
     fn tmp_path(tag: &str) -> PathBuf {
-        std::env::temp_dir().join(format!("xhs-search-rs-config-{}-{}.json", tag, std::process::id()))
+        std::env::temp_dir().join(format!("xhs-search-config-{}-{}.json", tag, std::process::id()))
     }
 
     #[test]
@@ -99,7 +99,7 @@ mod tests {
         let p = tmp_path("missing");
         let err = read_cookies(&p).unwrap_err();
         assert!(err.starts_with("读不到 cookies: "), "{err}");
-        assert!(err.contains("xhs-search-rs-config-missing"), "{err}");
+        assert!(err.contains("xhs-search-config-missing"), "{err}");
     }
 
     #[test]

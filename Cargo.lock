@@ -1901,7 +1901,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "xhs-search-rs"
+name = "xhs-search"
 version = "0.1.0"
 dependencies = [
  "aes-gcm",

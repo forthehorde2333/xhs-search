@@ -2,12 +2,12 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use indexmap::IndexMap;
 use serde_json::Value;
-use xhs_search_rs::crypto::des::encrypt_ecb_zero_padding;
-use xhs_search_rs::crypto::ssk::{SERVER_PUBLIC_KEY, accept_ssk, create_handshake};
-use xhs_search_rs::profile::{
+use xhs_search::crypto::des::encrypt_ecb_zero_padding;
+use xhs_search::crypto::ssk::{SERVER_PUBLIC_KEY, accept_ssk, create_handshake};
+use xhs_search::profile::{
     ProfileOptions, build_profile_fields, generate_profile_data, profile_data_options,
 };
-use xhs_search_rs::session::build_session;
+use xhs_search::session::build_session;
 
 fn fixture() -> Value {
     serde_json::from_str(include_str!("fixtures/profile_golden.json")).unwrap()

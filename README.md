@@ -1,8 +1,8 @@
-# xhs-search-rs
+# xhs-search
 
 > **一个单文件 exe，把小红书当默认信息源之一，查人的真实经验。**
 
-`xhs-search-rs` 是 `xhs-search` 的 Rust 重写版：一个不依赖 Python、Node.js 或 Spider_XHS 源码的 Windows x64 命令行工具。下载一个 `xhs-search.exe` 就能搜索小红书笔记、抓取详情与全部评论（含楼中楼）、下载内容大图，并把结果落成可追溯的文件夹与 Markdown；也可用手机验证码登录刷新 cookies。
+`xhs-search` 是小红书搜索的 Rust 实现：一个不依赖 Python、Node.js 或 Spider_XHS 源码的 Windows x64 命令行工具。下载一个 `xhs-search.exe` 就能搜索小红书笔记、抓取详情与全部评论（含楼中楼）、下载内容大图，并把结果落成可追溯的文件夹与 Markdown；也可用手机验证码登录刷新 cookies。
 
 适合场景：攻略、测评、避坑、消费决策、考试考证、生活技巧、真实报价——凡是答案主要在「别人的经验」里的问题。代码/API/官方规范/法律条文/医疗诊断这类必须权威出处的话题，它明确不做。
 
@@ -10,7 +10,7 @@
 
 - **单文件 exe，零运行时依赖**：不需要安装 Python、Node.js，也不需要克隆 Spider_XHS 或维护 venv。签名、HTTP 客户端、评论分页、落盘逻辑全部用 Rust 实现，exe 独立运行。
 - **快**：实测（同一账号）`search` 返回 5 条约 **1.9 秒**；`fetch` 1 条约 **7.5 秒**（详情 + 全部评论 + 大图下载 + Markdown）。
-- **与 xhs-search 兼容**：沿用同一个 `XHS_HOME`（缺省 `~/.xhs-search`）与 `bin/cookies.json`，子命令、输出文本与落盘文件结构对齐 `xhs-fetch.cjs`。
+- **与 Python 版（xhs-search-py）兼容**：沿用同一个 `XHS_HOME`（缺省 `~/.xhs-search`）与 `bin/cookies.json`，子命令、输出文本与落盘文件结构对齐 `xhs-fetch.cjs`。
 - **评论取全**：抓取完整评论列表，含楼中楼；单条失败不中断整批，汇总失败项继续跑。
 - **落盘可追溯**：每次搜索一个独立文件夹，索引、精简清单、下载的大图、整理好的 Markdown 都在，交付时路径给得出。
 
@@ -59,7 +59,7 @@ $env:XHS_HOME = "<你的数据目录>"
 
 三种准备方式：
 
-- **从 xhs-search（Node + Python 版）复制**：如果本机已有 `~/.xhs-search/bin/cookies.json`，直接复制到本工具的 `XHS_HOME/bin/cookies.json` 即可，两个版本可以共用同一份登录态。
+- **从 Python 版（xhs-search-py）复制**：如果本机已有 `~/.xhs-search/bin/cookies.json`，直接复制到本工具的 `XHS_HOME/bin/cookies.json` 即可，两个版本可以共用同一份登录态。
 - **用 `login` 子命令手机验证码登录**：先 `login send <手机号>` 发送验证码，再 `login verify <手机号> <验证码>` 完成登录，成功后自动写回 `$XHS_HOME/bin/cookies.json`（详见下方「用法」）。
 - **手工准备**：按上面的 JSON 格式写入 `a1`、`web_session` 与 `gid`。
 
@@ -142,9 +142,9 @@ $env:XHS_HOME = "<你的数据目录>"
 - **关键词选择**：过长尾或零结果的关键词可能等到超时；用能搜到东西的短词，拿到列表后再筛。
 - **范围限制**：不做发布/点赞/收藏/关注，不做批量并发抓取，不做二维码登录。
 
-## 与 xhs-search（Node + Python 版）的关系
+## 与 Python 版（xhs-search-py）的关系
 
-- **同源同接口**：本仓库是 `xhs-search` 的 Rust 重写版，CLI 语义（`search` / `fetch` / `check` / `--selftest` / `login send` / `login verify`）、输出文本与落盘结构对齐公开版 `xhs-fetch.cjs`。
+- **同源同接口**：本仓库是 `xhs-search-py` 的 Rust 重写版，CLI 语义（`search` / `fetch` / `check` / `--selftest` / `login send` / `login verify`）、输出文本与落盘结构对齐Python 版 `xhs-fetch.cjs`。
 - **共用数据目录**：两边都读 `XHS_HOME`（缺省 `~/.xhs-search`）下的 `bin/cookies.json`，格式一致，可以直接共用登录态与落盘目录。
 - **独立运行**：本版不需要 Python、Node.js、`spider-venv` 或 Spider_XHS 源码；`check` 对 `spider/apis/xhs_pc_apis.py` 的检查只是兼容旧目录，`search`/`fetch` 不读取它。
 - **数据来源**：`assets/` 中的签名常量与指纹模板参考自公开的 Spider_XHS 项目（MIT）与公开接口行为，仅用于兼容既有 xhs-search 的签名流程；本项目不打包 Spider_XHS 源码。

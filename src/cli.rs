@@ -403,7 +403,7 @@ mod tests {
 
     fn tmp_home(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "xhs-search-rs-cli-check-{}-{}",
+            "xhs-search-cli-check-{}-{}",
             tag,
             std::process::id()
         ));
