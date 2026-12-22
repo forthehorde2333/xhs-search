@@ -144,10 +144,10 @@ $env:XHS_HOME = "<你的数据目录>"
 
 ## 与 Python 版（xhs-search-py）的关系
 
-- **同源同接口**：本仓库是 `xhs-search-py` 的 Rust 重写版，CLI 语义（`search` / `fetch` / `check` / `--selftest` / `login send` / `login verify`）、输出文本与落盘结构对齐Python 版 `xhs-fetch.cjs`。
+- **同源同接口**：本仓库是 `xhs-search-py` 的 Rust 重写版，CLI 语义（`search` / `fetch` / `check` / `--selftest` / `login send` / `login verify`）、输出文本与落盘结构对齐 Python 版 `xhs-fetch.cjs`。
 - **共用数据目录**：两边都读 `XHS_HOME`（缺省 `~/.xhs-search`）下的 `bin/cookies.json`，格式一致，可以直接共用登录态与落盘目录。
 - **独立运行**：本版不需要 Python、Node.js、`spider-venv` 或 Spider_XHS 源码；`check` 对 `spider/apis/xhs_pc_apis.py` 的检查只是兼容旧目录，`search`/`fetch` 不读取它。
-- **数据来源**：`assets/` 中的签名常量与指纹模板参考自公开的 Spider_XHS 项目（MIT）与公开接口行为，仅用于兼容既有 xhs-search 的签名流程；本项目不打包 Spider_XHS 源码。
+- **数据来源**：`assets/` 中的签名常量与指纹模板参考自公开的 Spider_XHS 项目（MIT）与公开接口行为，仅用于兼容既有 xhs-search-py 的签名流程；本项目不打包 Spider_XHS 源码。
 - **迁移**：把原 `~/.xhs-search/bin/cookies.json` 复制到新位置即可；也可直接用 `login send` / `login verify` 在工具内刷新 cookies。
 
 ## 免责声明
