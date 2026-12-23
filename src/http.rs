@@ -220,7 +220,7 @@ pub async fn post_api_typed(
     data_json: &str,
 ) -> Result<serde_json::Value, crate::error::ApiError> {
     let overrides = SignOverrides::default();
-    let (headers, body) = signed_request_params(session, api, data_json, "POST", &overrides).map_err(|e| {
+    let (mut headers, body) = signed_request_params(session, api, data_json, "POST", &overrides).map_err(|e| {
         crate::error::ApiError {
             kind: crate::error::ErrorKind::Business,
             code: None,
@@ -229,6 +229,13 @@ pub async fn post_api_typed(
             verify_uuid: None,
         }
     })?;
+    if api.contains("/api/redcaptcha/") {
+        if let Some(h) = headers.iter_mut().find(|(k, _)| k == "referer") {
+            h.1 = "https://www.xiaohongshu.com/login".to_string();
+        } else {
+            headers.push(("referer".to_string(), "https://www.xiaohongshu.com/login".to_string()));
+        }
+    }
     let url = full_url(api);
     let client = session.client.clone();
     let host = host_of(&url);

@@ -663,7 +663,7 @@ impl LoginCtx {
         let raw2 = http::send_request(&client, "GET", HOME_URL, &h2, None, None).await?;
         self.merge_response(&raw2, HOME_URL).await;
         if cookie_get(&self.session, "abRequestId").unwrap_or_default().is_empty() {
-            return Err("initial www navigation did not issue abRequestId".to_string());
+            return Err("初始页面导航未返回 abRequestId（网络受限或被风控拦截）".to_string());
         }
         Ok(())
     }
@@ -760,7 +760,7 @@ impl LoginCtx {
             .and_then(|v| v.as_str())
             .unwrap_or("");
         let dsl = ds::extract_dsl(ds_code)
-            .ok_or_else(|| "DS scripting response is empty or missing getdss()".to_string())?;
+            .ok_or_else(|| "DS 安全脚本响应为空或缺少 getdss() 定义".to_string())?;
         self.session.dsl = Some(dsl);
         self.fetch_sbtsource().await?;
         let sec_res = self
@@ -822,11 +822,11 @@ impl LoginCtx {
             cookie_set(&mut self.session, "web_session", &visitor_session);
         }
         if cookie_get(&self.session, "web_session").unwrap_or_default().is_empty() {
-            return Err("login/activate did not issue visitor web_session".to_string());
+            return Err("login/activate 握手未下发访客 web_session".to_string());
         }
         let encrypted_ssk = data.get("ssk").and_then(|v| v.as_str()).unwrap_or("").to_string();
         if encrypted_ssk.is_empty() {
-            return Err("login/activate did not issue encrypted SSK".to_string());
+            return Err("login/activate 握手未下发加密 SSK".to_string());
         }
         let ssk = accept_ssk(&private_b64, &encrypted_ssk, SERVER_PUBLIC_KEY)?;
         let web_ssk = format!("{{\"xhs-pc-web\":\"{}\"}}", ssk);
@@ -886,7 +886,7 @@ impl LoginCtx {
         let gid = self
             .fetch_gid()
             .await?
-            .ok_or_else(|| "webprofile succeeded without issuing gid".to_string())?;
+            .ok_or_else(|| "webprofile 请求完成但未下发 gid".to_string())?;
         cookie_set(&mut self.session, "gid", &gid);
         Ok(gid)
     }
@@ -1153,15 +1153,18 @@ pub fn clear_pending_state(env: Option<&str>) {
 /// 在当前用户已登录会话（读取 cookies.json 的 a1/web_session 等）基础上重跑安全引导（websectiga → webprofile），
 /// 保留原登录身份，不把 web_session 覆盖成访客态；不写坏原 cookies 文件。
 pub async fn refresh_security_session(env: Option<&str>) -> Result<Session, String> {
-    let mut session = crate::session::build_session(env)?;
-    // 初始化安全组件（websectiga）与 webprofile（不执行匿名 activate 以免覆盖登录 web_session）
-    let mut ctx = LoginCtx::new(session);
-    ctx.initialize_navigation().await.ok();
-    if let Err(e) = ctx.initialize_security().await {
-        // 若安全接口本身受限，保留错误但尽量尝试 webprofile
-        let _ = e;
+    let base = crate::session::build_session(env)?;
+    const PRESERVE: [&str; 6] = ["web_session", "id_token", "customer-sso-sid", "access-token-creator.xiaohongshu.com", "galaxy_creator_session_id", "secure_session"];
+    let saved: Vec<(String, String)> = PRESERVE.iter()
+        .filter_map(|name| base.cookies.iter().find(|c| c.name == *name).map(|c| (c.name.clone(), c.value.clone())))
+        .collect();
+    let mut ctx = LoginCtx::new(base);
+    ctx.initialize_navigation().await.map_err(|e| format!("初始导航失败：{e}"))?;
+    ctx.initialize_security().await.map_err(|e| format!("websectiga 安全初始化失败：{e}"))?;
+    ctx.activate().await.map_err(|e| format!("activate 握手失败：{e}"))?;
+    for (k, v) in &saved {
+        cookie_set(&mut ctx.session, k, v);
     }
-    let _ = ctx.ensure_webprofile().await;
-    session = ctx.session;
-    Ok(session)
+    ctx.ensure_webprofile().await.map_err(|e| format!("webprofile/gid 拉取失败：{e}"))?;
+    Ok(ctx.session)
 }

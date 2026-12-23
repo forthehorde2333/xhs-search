@@ -95,7 +95,7 @@ async fn cmd_login(env: Option<&str>, argv: &[String]) -> i32 {
             let msg: String = e.chars().take(300).collect();
             emit_json(&serde_json::json!({
                 "ok": false,
-                "msg": format!("Error: {msg}")
+                "msg": format!("错误：{msg}")
             }));
         }
     }
@@ -194,9 +194,9 @@ async fn cmd_write_interact(env: Option<&str>, argv: &[String]) -> i32 {
             return 1;
         }
     };
-    if let Err(e) = xhs_cli::session::bootstrap(&mut session).await {
-        emit_json(&serde_json::json!({ "ok": false, "msg": e }));
-        return 1;
+    if let Err(e) = xhs_cli::session::bootstrap_typed(&mut session).await {
+        emit_json(&serde_json::json!({ "ok": false, "msg": e.message, "verify_type": e.verify_type, "verify_uuid": e.verify_uuid }));
+        return xhs_cli::error::exit_code_of(&e);
     }
     match exec_write_post(&mut session, endpoint, &payload).await {
         Ok(v) => {
@@ -286,7 +286,7 @@ async fn cmd_risk_verify(env: Option<&str>, argv: &[String]) -> i32 {
     let init_resp = match post_api_typed(&mut sec_session, init_ep, &init_body.to_string()).await {
         Ok(v) => v,
         Err(e) => {
-            emit_json(&serde_json::json!({"ok": false, "msg": e.message}));
+            emit_json(&serde_json::json!({"ok": false, "msg": e.message, "verify_type": e.verify_type, "verify_uuid": e.verify_uuid}));
             return xhs_cli::error::exit_code_of(&e);
         }
     };
@@ -313,7 +313,7 @@ async fn cmd_risk_verify(env: Option<&str>, argv: &[String]) -> i32 {
         let resp = match post_api_typed(&mut sec_session, status_ep, &body).await {
             Ok(v) => v,
             Err(e) => {
-                emit_json(&serde_json::json!({"ok": false, "msg": e.message}));
+                emit_json(&serde_json::json!({"ok": false, "msg": e.message, "verify_type": e.verify_type, "verify_uuid": e.verify_uuid}));
                 return xhs_cli::error::exit_code_of(&e);
             }
         };
@@ -467,12 +467,19 @@ async fn cmd_creator_post(argv: &[String]) -> i32 {
     let privacy_type: u8 = if is_private { 1 } else { 0 };
 
     if !has_yes {
+        let image_info_preview: Vec<serde_json::Value> = imgs.iter().map(|p| {
+            let dim = std::fs::read(p).ok().and_then(|b| xhs_cli::creator::image_size(&b));
+            serde_json::json!({ "local_path": p, "width": dim.map(|d| d.0), "height": dim.map(|d| d.1), "file_id": "（上传后填充）" })
+        }).collect();
+        let desc_preview = if topics.is_empty() { text_v.to_string() } else { format!("{} {}", text_v, topics.iter().map(|t| format!("#{t}[话题]#")).collect::<Vec<_>>().join(" ")) };
         emit_json(&serde_json::json!({
             "ok": true,
             "dry_run": true,
             "action": "post",
             "title": title_v,
-            "desc": text_v,
+            "desc": desc_preview,
+            "common": { "type": "normal", "privacy_info": { "type": privacy_type } },
+            "image_info": image_info_preview,
             "local_images": imgs,
             "topics": topics,
             "privacy_type": privacy_type,
@@ -491,11 +498,9 @@ async fn cmd_creator_post(argv: &[String]) -> i32 {
         }
     };
     // 若 session 缺 user_id，跑只读 bootstrap 获取（写请求前确认会话可用）
-    if session.user_id.is_none() {
-        if let Err(e) = xhs_cli::session::bootstrap(&mut session).await {
-            emit_json(&serde_json::json!({"ok": false, "msg": format!("会话检查失败：{e}")}));
-            return 1;
-        }
+    if let Err(e) = xhs_cli::session::bootstrap_typed(&mut session).await {
+        emit_json(&serde_json::json!({"ok": false, "stage": "session_check", "msg": e.message, "verify_type": e.verify_type, "verify_uuid": e.verify_uuid}));
+        return xhs_cli::error::exit_code_of(&e);
     }
 
     let mut desc = text_v.to_string();
@@ -571,7 +576,13 @@ fn cmd_import_cookie(env: Option<&str>, argv: &[String]) -> i32 {
         if k.is_empty() { return None; }
         Some(serde_json::json!({"name": k, "value": v}))
     }).collect();
-    let wrapped = serde_json::json!({"cookies": items}).to_string();
+    let existing = xhs_cli::config::read_cookies(&home.cookie).unwrap_or_default();
+    let mut merged: Vec<serde_json::Value> = existing.into_iter()
+        .filter(|c| !items.iter().any(|n| n.get("name") == Some(&serde_json::Value::String(c.name.clone()))))
+        .map(|c| serde_json::json!({"name": c.name, "value": c.value}))
+        .collect();
+    merged.extend(items);
+    let wrapped = serde_json::json!({"cookies": merged}).to_string();
     match std::fs::write(&home.cookie, wrapped) {
         Ok(_) => {
             emit_json(&serde_json::json!({"ok": true, "msg": "cookie 已写入 cookies.json"}));

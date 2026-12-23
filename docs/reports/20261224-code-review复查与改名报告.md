@@ -21,3 +21,14 @@
 
 - 全量 `cargo test` 全部测试套件通过（含 `tests/review_fixes_test.rs` 风控分类与导流警告回归测试）。
 - 真机只读验证：`xhs-cli search "咖啡入门" 2` 成功命中并落盘到 `~/.xhs-search/`，签名与数据目录兼容性正常。
+
+## 第二轮复审（HEAD f0cccbb 复查）补充记录
+
+第二轮复审发现第一轮的个别字符串补丁因格式差异未命中，已用带命中次数断言的补丁全部重写，并补了子进程级回归测试：
+
+1. **写前会话检查退出码**（src/main.rs、src/session.rs）：新增 `bootstrap_typed`（基于 `get_api_typed`），`like/comment/fav/like-comment/delete-comment` 与 `post` 在写前会话检查遇 461/471/300012 返回退出码 5（输出 `verify_type`/`verify_uuid`），未登录/user_id 缺失返回 3。
+2. **risk-verify 完整安全引导与保留登录身份**（src/login.rs、src/http.rs）：重跑 `websectiga → activate → webprofile/gid` 且任一步失败即报错停止（不再吞错继续），激活后恢复用户原有 `web_session` 等登录凭据避免覆盖为访客态；对 `/api/redcaptcha/` 请求带上登录页 Referer 上下文（`https://www.xiaohongshu.com/login`），报错 JSON 补全 `verify_type`/`verify_uuid`。
+3. **login import-cookie 合并写入**（src/main.rs）：只覆盖同名 cookie，不再整体覆盖冲掉已有的 `web_session`。
+4. **post dry-run 摘要与中文报错**（src/main.rs、src/login.rs）：dry-run 补齐 `common` 字段摘要、图片尺寸预览占位与话题拼接后的 `desc`；错误前缀与登录链路关键报错改为中文。
+
+回归测试：新增 `tests/review2_fixes_test.rs`（子进程调用真二进制验证 `user/me` 返回 461 时 `like`/`post` 退出码均为 5、`import-cookie` 合并不丢原 cookie）。

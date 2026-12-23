@@ -170,6 +170,26 @@ pub fn merge_response_cookies(session: &mut Session, resp_cookies: &[(String, St
     }
 }
 
+/// 带错误类型的会话检查（写操作前使用：461/471/300012→5，-100→3）。
+pub async fn bootstrap_typed(session: &mut Session) -> Result<(), crate::error::ApiError> {
+    let v = http::get_api_typed(session, "/api/sns/web/v2/user/me").await?;
+    let uid = v
+        .pointer("/data/user_id")
+        .and_then(|x| x.as_str())
+        .unwrap_or("");
+    if uid.is_empty() {
+        return Err(crate::error::ApiError {
+            kind: crate::error::ErrorKind::LoginExpired,
+            code: Some(-100),
+            message: "会话已失效：user/me 未返回 user_id，请重新登录".to_string(),
+            verify_type: None,
+            verify_uuid: None,
+        });
+    }
+    session.user_id = Some(uid.to_string());
+    Ok(())
+}
+
 /// 调 user/me 写入 user_id（xy-direction 与登录态依赖它）。
 pub async fn bootstrap(session: &mut Session) -> Result<(), String> {
     let v = http::get_json_async(session, "/api/sns/web/v2/user/me").await?;
