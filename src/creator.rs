@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use hmac::{Hmac, KeyInit, Mac};
-use serde_json::Value;
+use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
 
 use crate::error::{ApiError, ErrorKind};
@@ -216,4 +216,122 @@ pub async fn upload_one_image(session: &mut crate::session::Session, path: &Path
         mime: mime.to_string(),
         file_size: bytes.len(),
     })
+}
+pub fn creator_rap_fingerprint() -> Vec<u8> {
+    let hex = include_str!("../assets/creator_rap_436.hex").trim();
+    let mut out = Vec::with_capacity(hex.len() / 2);
+    let bytes = hex.as_bytes();
+    let val = |b: u8| -> u8 {
+        match b {
+            b'0'..=b'9' => b - b'0',
+            b'a'..=b'f' => b - b'a' + 10,
+            b'A'..=b'F' => b - b'A' + 10,
+            _ => 0,
+        }
+    };
+    let mut i = 0;
+    while i + 1 < bytes.len() {
+        out.push((val(bytes[i]) << 4) | val(bytes[i + 1]));
+        i += 2;
+    }
+    out
+}
+
+/// 组装小红书创作者图文发布 body（privacy_type: 0=公开, 1=仅自己可见）。
+pub fn build_post_payload(
+    title: &str,
+    desc: &str,
+    images: &[(String, u32, u32, String, usize)],
+    privacy_type: u8,
+    location: Option<Value>,
+) -> Value {
+    let business_binds = "{\"version\":1,\"noteId\":0,\"bizType\":0,\"noteOrderBind\":{},\"notePostTiming\":{},\"noteCollectionBind\":{\"id\":\"\"},\"noteSketchCollectionBind\":{\"id\":\"\"},\"noteCopyBind\":{\"copyable\":false},\"interactionPermissionBind\":{\"commentPermission\":0},\"optionRelationList\":[]}";
+    let source = "{\"type\":\"web\",\"ids\":\"\",\"extraInfo\":\"{\\\"subType\\\":\\\"official\\\",\\\"systemId\\\":\\\"web\\\"}\"}";
+    let context_json = "{\"recommend_title\":{\"recommend_title_id\":\"\",\"is_use\":3,\"used_index\":-1},\"recommendTitle\":[],\"recommend_topics\":{\"used\":[]}}";
+
+    let img_items: Vec<Value> = images.iter().map(|(fid, w, h, mime, fsize)| {
+        let extra = json!({
+            "mimeType": mime,
+            "image_metadata": { "bg_color": "", "origin_size": (*fsize as f64) / 1024.0 }
+        });
+        let extra_str = serde_json::to_string(&extra).unwrap_or_default();
+        json!({
+            "file_id": format!("spectrum/{fid}"),
+            "width": w,
+            "height": h,
+            "metadata": { "source": -1 },
+            "extra_info_json": extra_str
+        })
+    }).collect();
+
+    json!({
+        "common": {
+            "type": "normal",
+            "title": title,
+            "note_id": "",
+            "desc": desc,
+            "source": source,
+            "business_binds": business_binds,
+            "ats": [],
+            "hash_tag": [],
+            "post_loc": location.unwrap_or_else(|| json!({})),
+            "privacy_info": {
+                "op_type": 1,
+                "type": privacy_type,
+                "user_ids": []
+            },
+            "goods_info": {},
+            "biz_relations": [],
+            "capa_trace_info": { "contextJson": context_json }
+        },
+        "image_info": { "images": img_items },
+        "video_info": null
+    })
+}
+
+pub async fn search_topic_name(session: &mut crate::session::Session, keyword: &str) -> Result<Option<(String, String)>, ApiError> {
+    let api = "/web_api/sns/v1/search/topic";
+    let body = json!({
+        "keyword": keyword,
+        "suggest_topic_request": { "title": "", "desc": format!("#{keyword}") },
+        "page": { "page_size": 20, "page": 1 }
+    });
+    let v = crate::http::post_api_typed(session, api, &body.to_string()).await?;
+    let arr = v.pointer("/data/result").and_then(|a| a.as_array())
+        .or_else(|| v.pointer("/data/topics").and_then(|a| a.as_array()));
+    if let Some(first) = arr.and_then(|a| a.first()) {
+        let id = first.get("id").or_else(|| first.get("topic_id")).and_then(|x| match x {
+            Value::String(s) => Some(s.clone()),
+            Value::Number(n) => Some(n.to_string()),
+            _ => None,
+        });
+        let name = first.get("name").or_else(|| first.get("topic_name")).and_then(|s| s.as_str()).unwrap_or(keyword).to_string();
+        if let Some(id) = id.filter(|s| !s.is_empty()) {
+            return Ok(Some((id, name)));
+        }
+    }
+    Ok(None)
+}
+
+pub async fn post_note_typed(
+    session: &mut crate::session::Session,
+    payload: &Value,
+) -> Result<Value, ApiError> {
+    use crate::sign::rap::{RapRng, build_rap};
+    let api = "/web_api/sns/v2/note";
+    let data = serde_json::to_string(payload).unwrap_or_default();
+    let mut rng = RapRng::new();
+    let x_rap = build_rap(api, &data, &creator_rap_fingerprint(), &mut rng);
+    let overrides = crate::headers::SignOverrides {
+        ..crate::headers::SignOverrides::default()
+    };
+    let (mut headers, body) = crate::headers::signed_request_params(session, api, &data, "POST", &overrides)
+        .map_err(|e| business_err(format!("发布签名失败：{e}")))?;
+    let insert_pos = headers.iter().position(|(k, _)| k == "x-s-common").map(|i| i + 1).unwrap_or(headers.len());
+    headers.insert(insert_pos, ("x-rap-param".to_string(), x_rap));
+    let url = crate::http::full_url(api);
+    let raw = crate::http::send_request(&session.client, "POST", &url, &headers, Some(body.as_str()), Some(std::time::Duration::from_secs(30)))
+        .await
+        .map_err(|e| business_err(format!("发布请求失败：{e}")))?;
+    crate::error::classify_response(raw.status, &raw.body, &raw.headers)
 }

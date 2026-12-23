@@ -30,6 +30,8 @@ async fn main() {
         cmd_check(env.as_deref())
     } else if argv.first().map(|s| s.as_str()) == Some("login") {
         cmd_login(env.as_deref(), &argv).await
+    } else if argv.first().map(|s| s.as_str()) == Some("post") {
+        cmd_creator_post(&argv).await
     } else if argv.first().map(|s| s.as_str()) == Some("upload") {
         cmd_upload(&argv).await
     } else if argv.first().map(|s| s.as_str()) == Some("risk-verify") {
@@ -390,4 +392,154 @@ async fn cmd_upload(argv: &[String]) -> i32 {
         "tip": "图片已上传到小红书图床（图床文件不可自行删除），可使用 file_id / spectrum 用于后续发帖"
     }));
     0
+}
+
+async fn cmd_creator_post(argv: &[String]) -> i32 {
+    use xhs_search::creator::{build_post_payload, post_note_typed, search_topic_name, upload_one_image};
+    use xhs_search::error::exit_code_of;
+
+    let has_yes = argv.iter().any(|a| a == "--yes");
+    let is_private = argv.iter().any(|a| a == "--private");
+    let mut title: Option<String> = None;
+    let mut text: Option<String> = None;
+    let mut imgs: Vec<String> = Vec::new();
+    let mut topics: Vec<String> = Vec::new();
+
+    let mut i = 1;
+    while i < argv.len() {
+        let a = argv[i].as_str();
+        match a {
+            "--yes" | "--private" | "--json" => { i += 1; }
+            "--title" | "--text" | "--img" | "--topic" => {
+                if let Some(v) = argv.get(i + 1) {
+                    match a {
+                        "--title" => title = Some(v.clone()),
+                        "--text" => text = Some(v.clone()),
+                        "--img" => imgs.push(v.clone()),
+                        "--topic" => topics.push(v.clone()),
+                        _ => {}
+                    }
+                    i += 2;
+                } else {
+                    emit_json(&serde_json::json!({"ok": false, "msg": format!("参数 {a} 缺少值")}));
+                    return 2;
+                }
+            }
+            other => {
+                emit_json(&serde_json::json!({"ok": false, "msg": format!("未知参数 {other}")}));
+                return 2;
+            }
+        }
+    }
+
+    let Some(title_v) = title.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        emit_json(&serde_json::json!({"ok": false, "msg": "标题不能为空：--title <标题>"}));
+        return 2;
+    };
+    if title_v.chars().count() > 20 {
+        emit_json(&serde_json::json!({"ok": false, "msg": "标题不能超过 20 个字"}));
+        return 2;
+    }
+    let Some(text_v) = text.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        emit_json(&serde_json::json!({"ok": false, "msg": "正文不能为空：--text <正文>"}));
+        return 2;
+    };
+    if text_v.chars().count() > 1000 {
+        emit_json(&serde_json::json!({"ok": false, "msg": "正文不能超过 1000 字"}));
+        return 2;
+    }
+    if imgs.is_empty() {
+        emit_json(&serde_json::json!({"ok": false, "msg": "图文笔记至少需要 1 张图片：--img <本地图片路径>"}));
+        return 2;
+    }
+    for f in &imgs {
+        if std::fs::metadata(f).map(|m| m.is_file()).unwrap_or(false) == false {
+            emit_json(&serde_json::json!({"ok": false, "msg": format!("图片文件不存在：{f}")}));
+            return 2;
+        }
+    }
+
+    let privacy_type: u8 = if is_private { 1 } else { 0 };
+
+    if !has_yes {
+        emit_json(&serde_json::json!({
+            "ok": true,
+            "dry_run": true,
+            "action": "post",
+            "title": title_v,
+            "desc": text_v,
+            "local_images": imgs,
+            "topics": topics,
+            "privacy_type": privacy_type,
+            "msg": "预览：未上传图片、未发布；确认无误后加 --yes 才会按【话题查询 → 图片上传 → 发布】顺序执行"
+        }));
+        return 0;
+    }
+
+    let env = std::env::var("XHS_HOME").ok();
+    let mut session = match xhs_search::session::build_session(env.as_deref()) {
+        Ok(s) => s,
+        Err(e) => {
+            emit_json(&serde_json::json!({"ok": false, "msg": e}));
+            return 1;
+        }
+    };
+    // 若 session 缺 user_id，跑只读 bootstrap 获取（写请求前确认会话可用）
+    if session.user_id.is_none() {
+        if let Err(e) = xhs_search::session::bootstrap(&mut session).await {
+            emit_json(&serde_json::json!({"ok": false, "msg": format!("会话检查失败：{e}")}));
+            return 1;
+        }
+    }
+
+    let mut desc = text_v.to_string();
+    for kw in &topics {
+        match search_topic_name(&mut session, kw).await {
+            Ok(Some((_, name))) => desc = format!("{desc} #{name}[话题]#"),
+            Ok(None) => {}
+            Err(e) => {
+                let code = exit_code_of(&e);
+                emit_json(&serde_json::json!({"ok": false, "stage": "topic", "msg": e.message}));
+                return code;
+            }
+        }
+    }
+
+    let mut uploaded = Vec::new();
+    for f in &imgs {
+        match upload_one_image(&mut session, std::path::Path::new(f)).await {
+            Ok(u) => uploaded.push((u.file_id, u.width, u.height, u.mime, u.file_size)),
+            Err(e) => {
+                let code = exit_code_of(&e);
+                emit_json(&serde_json::json!({"ok": false, "stage": "upload", "msg": e.message, "note_published": false}));
+                return code;
+            }
+        }
+    }
+
+    let payload = build_post_payload(title_v, &desc, &uploaded, privacy_type, None);
+    match post_note_typed(&mut session, &payload).await {
+        Ok(v) => {
+            emit_json(&serde_json::json!({
+                "ok": true,
+                "dry_run": false,
+                "action": "post",
+                "result": v,
+                "tip": "笔记发布请求已提交一次；平台可能存在审核，请稍后人工确认公开状态，切勿重复发布"
+            }));
+            0
+        }
+        Err(e) => {
+            let code = exit_code_of(&e);
+            emit_json(&serde_json::json!({
+                "ok": false,
+                "stage": "publish",
+                "msg": e.message,
+                "verify_type": e.verify_type,
+                "verify_uuid": e.verify_uuid,
+                "tip": "发布接口绝不自动重试，请稍后人工检查是否已发出或处于审核"
+            }));
+            code
+        }
+    }
 }
