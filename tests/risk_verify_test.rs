@@ -1,4 +1,4 @@
-use xhs_search::risk_verify::{QrScanState, extract_rid, parse_qr_init, parse_qr_status, qr_init_body};
+use xhs_cli::risk_verify::{QrScanState, extract_rid, parse_qr_init, parse_qr_status, qr_init_body};
 use serde_json::json;
 
 #[test]

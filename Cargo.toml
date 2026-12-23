@@ -1,10 +1,10 @@
 [package]
-name = "xhs-search"
+name = "xhs-cli"
 version = "0.1.0"
 edition = "2024"
 
 [[bin]]
-name = "xhs-search"
+name = "xhs-cli"
 path = "src/main.rs"
 
 [dependencies]

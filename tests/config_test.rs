@@ -1,4 +1,4 @@
-use xhs_search::config::{resolve_home, resolve_paths};
+use xhs_cli::config::{resolve_home, resolve_paths};
 
 #[test]
 fn xhs_home_wins() {

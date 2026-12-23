@@ -90,7 +90,7 @@ fn run_bin(args: &[&str], mock_port: u16) -> (i32, String, String) {
         bin_dir.join("cookies.json"),
         r###"{"cookies":[{"name":"a1","value":"1a2b3c4d5e6f78901234567890abcdef12345678-1780000000-012345678901234567890123"},{"name":"gid","value":"d0000000000testgid000000000000000000000000"},{"name":"web_session","value":"mock_ws_123"},{"name":"webBuild","value":"6.47.2"}]}"###
     ).ok();;
-    let out = Command::new(env!("CARGO_BIN_EXE_xhs-search"))
+    let out = Command::new(env!("CARGO_BIN_EXE_xhs-cli"))
         .args(args)
         .env("XHS_HOME", &tmp)
         .env("XHS_EDITH_BASE_URL_OVERRIDE", format!("http://127.0.0.1:{}", mock_port))

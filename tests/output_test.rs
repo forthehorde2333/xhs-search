@@ -1,6 +1,6 @@
 use chrono::{Local, TimeZone};
-use xhs_search::api::{Comment, Note, SearchRow, SubComment};
-use xhs_search::output::{note_to_markdown, now_stamp, parse_picks, row_line, safe_name, url_of};
+use xhs_cli::api::{Comment, Note, SearchRow, SubComment};
+use xhs_cli::output::{note_to_markdown, now_stamp, parse_picks, row_line, safe_name, url_of};
 
 fn sample_row() -> SearchRow {
     SearchRow {

@@ -1,30 +1,30 @@
 ---
-name: xhs-search
-description: 把小红书当默认信息源之一：查「人的经验」类问题（攻略 / 测评 / 避坑 / 消费决策 / 考试考证 / 生活技巧）时去搜小红书，含触发判据、黑名单、取数与读图、落盘交付的完整做法。
-whenToUse: 需要外部信息且话题属经验类（攻略/评测/避坑/选哪个/值不值/考试考证/生活技巧/就医挂号经验除外）；用户说「上小红书看看」「搜小红书」；网页搜索只给到官方口径、缺少真实体验时。不要用于：代码/API/库/报错、官方文档/规范/标准、法律条文/医疗诊断。
+name: xhs-cli
+description: 把小红书当默认信息源之一：查「人的经验」类问题（攻略 / 测评 / 避坑 / 消费决策 / 考试考证 / 生活技巧）时去搜小红书（xhs-cli），也支持本人账号评论、回复、点赞、收藏与图文发帖（必须先预览再 --yes）。含触发判据、黑名单、取数与读图、落盘交付完整做法。触发词：小红书、xhs、小红书攻略/测评/避坑、查人的真实经验、上小红书看看、小红书发帖、小红书评论/回复评论、小红书点赞/收藏、xhs-cli。
+whenToUse: 需要外部信息且话题属经验类（攻略/评测/避坑/选哪个/值不值/考试考证/生活技巧）；用户说「上小红书看看」「搜小红书」；或用户明确要求用 xhs-cli 发评论/回复评论/点赞/收藏/发笔记时（写操作须用户明确要求且先展示预览）。不要用于：代码/API/库/报错、官方文档/规范/标准、法律条文/医疗诊断。
 ---
 
-# 小红书搜索（xhs-search）
+# 小红书社区与搜索（xhs-cli）
 
 小红书的价值在**别人的真实经验**（踩过的坑、实际效果、报价、考场经验），不在权威结论。
 **默认策略：通用网页搜索打底 + 小红书补"人的经验"，不盲目前置小红书。**
 
 ## 〇、当前链路（先读这节）
 
-取数走 `xhs-search.exe`：单文件 exe，不依赖 Python / Node.js，也不需要 Spider_XHS 源码。
+取数走 `xhs-cli.exe`：单文件 exe，不依赖 Python / Node.js，也不需要 Spider_XHS 源码。
 
-通过环境变量 `XHS_HOME` 定位数据与落盘目录，**未设置时默认为 `~/.xhs-search`**。以下命令可直接在任意目录执行（前提是 `xhs-search.exe` 在 PATH 中）：
+通过环境变量 `XHS_HOME` 定位数据与落盘目录，**未设置时默认为 `~/.xhs-search`**。以下命令可直接在任意目录执行（前提是 `xhs-cli.exe` 在 PATH 中）：
 
 ```
-xhs-search.exe search "<关键词>" [条数]     # 搜索 + 落盘 + 打印精简清单（条数默认 20）
-xhs-search.exe fetch <目录> --picks 1,3,5   # 详情 + 全部评论(含楼中楼) + 下图 + 输出 md
-xhs-search.exe check                        # 依赖自检（不联网）
-xhs-search.exe --selftest                   # 纯函数自检（不联网）
-xhs-search.exe login send <手机号>          # 手机验证码登录：发送验证码
-xhs-search.exe login verify <手机号> <验证码> # 手机验证码登录：提交验证码
+xhs-cli.exe search "<关键词>" [条数]     # 搜索 + 落盘 + 打印精简清单（条数默认 20）
+xhs-cli.exe fetch <目录> --picks 1,3,5   # 详情 + 全部评论(含楼中楼) + 下图 + 输出 md
+xhs-cli.exe check                        # 依赖自检（不联网）
+xhs-cli.exe --selftest                   # 纯函数自检（不联网）
+xhs-cli.exe login send <手机号>          # 手机验证码登录：发送验证码
+xhs-cli.exe login verify <手机号> <验证码> # 手机验证码登录：提交验证码
 ```
 
-- 登录态在 `$XHS_HOME/bin/cookies.json`（至少含 `a1`/`web_session`/`gid`，`web_session` 是 HttpOnly，浏览器 `document.cookie` 读不到；缺 `gid` 时搜索会报「首版只支持 mns0301」）；**不用扫码、不用起任何服务**；失效时用 `xhs-search.exe login send/verify` 刷新（见 §三 已知边界）
+- 登录态在 `$XHS_HOME/bin/cookies.json`（至少含 `a1`/`web_session`/`gid`，`web_session` 是 HttpOnly，浏览器 `document.cookie` 读不到；缺 `gid` 时搜索会报「首版只支持 mns0301」）；**不用扫码、不用起任何服务**；失效时用 `xhs-cli.exe login send/verify` 刷新（见 §三 已知边界）
 - 评论：`fetch` 走完整评论接口，能拿到首屏之外的评论（含楼中楼）
 - **挑图判据**：先看字节数再决定读哪张——12 KB 上下多半是纯封面/装饰图，**100 KB+ 常是内容长图**（思维导图、讲义、清单）；`fetch` 默认会跳过小于 60000 字节的图不下载；一条笔记 5 张图里价值往往只在 1~2 张，别把封面全读一遍（下载与读图都有成本）
 - **关键词选择**：对零结果/过长尾的关键词可能等到请求超时（单次请求默认 30 秒）才报错 ⇒ 宁可用能搜到东西的短词（如「跑步配速」而不是很长很具体的词），拿到列表后再筛
@@ -68,7 +68,7 @@ feeds-index.txt      精简清单（编号 + 收藏/赞/评/图 + 标题）
 ## 三、已知边界
 
 - **登录态失效判据**：`search` / `fetch` 返回 `bootstrap user/me failed: 登录已过期` ⇒ cookie 过期，走下面的刷新流程。
-- **刷新登录**：用 `xhs-search.exe login send <手机号>` 发送验证码，再用 `xhs-search.exe login verify <手机号> <验证码>` 校验并**自动写回** `$XHS_HOME/bin/cookies.json`。
+- **刷新登录**：用 `xhs-cli.exe login send <手机号>` 发送验证码，再用 `xhs-cli.exe login verify <手机号> <验证码>` 校验并**自动写回** `$XHS_HOME/bin/cookies.json`。
   - `send` 成功后返回 `{"ok":true,"msg":"验证码已发送"}`（或 `ok:false` + 原因），并把待验证会话暂存到 `$XHS_HOME/bin/.pending_login.json`。
   - `verify` 成功后返回 `{"ok":true,"msg":"登录成功","user":...,"red_id":...,"cookie_count":...}`，写回 cookies.json 并清除 pending；`verify` 失败（验证码错误、接口异常、正式会话校验失败等）会清除 pending 会话，**需要重新 `send`**；失败不会改动已有 cookies.json。
   - 仅支持 +86 手机号；`login send` / `login verify` 始终退出 0，**以输出 JSON 的 `ok` 判断成败**。
@@ -79,12 +79,33 @@ feeds-index.txt      精简清单（编号 + 收藏/赞/评/图 + 标题）
 - **搜索权限**：报 `-104` 是账号没有搜索接口权限，换号才行，不是 cookie 或签名问题。
 - **风控与间歇性卡死**：小号被限流是常态；别高频搜。搜索接口偶发随机卡到超时（与关键词无关），重试只买到几分钟平静 ⇒ **别原地重试**，换词或过一会儿再来。一天内七八次连续搜索后失败率明显上升，疑似限流累积 ⇒ 非必要不连搜。
 - **视频笔记**：本技能未覆盖视频处理（含字幕）。
-- **许可**：本技能只做技术，抓到的数据如何用由用户负责。
+- **许可与合规**：本技能仅供用户本人账号低频自用与技术学习。调用非官方接口违反平台用户协议，存在账号限流、禁言或封禁风险。**严禁**用于批量营销铺量、刷量控评、评论引流、虚假测评或商业代发代评；绝不读取 `cookies.json` 原文到对话中。
+
+## 写操作（互动与发帖，最严安全闸）
+
+**铁律：未经用户当次明确要求，绝不执行任何写操作；执行前必须先跑不带 `--yes` 的预览，把内容展示给用户确认后，才允许加 `--yes` 实发。写请求绝不自动重试，绝不模拟滑块轨迹过验证码。**
+
+```
+xhs-cli.exe comment <note_id> --text "内容" [--reply <comment_id>] [--yes] [--json]
+xhs-cli.exe delete-comment <note_id> <comment_id> [--yes] [--json]
+xhs-cli.exe like <note_id> [--undo] [--yes] [--json]
+xhs-cli.exe fav <note_id> [--undo] [--yes] [--json]
+xhs-cli.exe like-comment <note_id> <comment_id> [--undo] [--yes] [--json]
+xhs-cli.exe upload <图片路径>... [--yes] [--json]     # 上传到小红书图床（文件不可自删）
+xhs-cli.exe post --title "标题(≤20字)" --text "正文(≤1000字)" --img 本地图... [--topic 关键词]... [--private] [--yes]
+xhs-cli.exe risk-verify [--verify-uuid <id>] [--verify-type <type>] [--timeout <秒>]  # 显式触发 App 扫码人工验证
+```
+
+- **不带 `--yes` = dry-run 预览**：只输出 `dry_run:true` 与待发内容，零网络请求（不上传图片、不发评论/笔记），退出码 0。
+- **遇到退出码 5（风控）**：立即停止当前任务，**绝不重试写请求**；向用户说明触发了验证码或 IP/签名风控，由用户决定是否稍后冷却或显式运行 `risk-verify` 用手机 App 扫码验证（绝不由你自动反复跑验证）。
+- **退出码 3（登录过期）**：引导用户重新 `login send` / `login verify`。
+- **退出码 4**：搜索零结果，或 `risk-verify` 扫码超时/取消。
+- **发布成功不等于公开可见**：评论与笔记提交后平台可能进行审核或影子折叠；脚本返回 `ok:true` 只代表服务端受理了这一次请求，要如实告知用户。
 
 ## 验证（跑完自查四件）
 
 - 搜索命中后：先看字节数再读图（**100 KB+ 基本是内容图**；12 KB 上下才是封面），别把封面当内容转文字。
-- 搜不到 ⇒ 先 `xhs-search.exe check` 查依赖（只报「缺件：源码」可忽略，search/fetch 不读它），再看是否登录过期；**别拿「搜不到」当「没有内容」**。
+- 搜不到 ⇒ 先 `xhs-cli.exe check` 查依赖（只报「缺件：源码」可忽略，search/fetch 不读它），再看是否登录过期；**别拿「搜不到」当「没有内容」**。
 - 交付给用户的图：落盘路径给得出；**图上原文是直接读出来的，不是 OCR 转写**，别在交付里说成 OCR。
 - 证据分级：官方 App 条款截图 > 用户晒单截图 > 评论区口述。**引用评论区数字时标明"用户口述"，别升级成定论。**
 

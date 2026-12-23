@@ -1,12 +1,12 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::Value;
-use xhs_search::sign::aes::{aes_dec_block, aes_ecb_decrypt, aes_enc_block};
-use xhs_search::sign::deflate::{gzip_compress, gzip_decompress};
-use xhs_search::sign::rap::{
+use xhs_cli::sign::aes::{aes_dec_block, aes_ecb_decrypt, aes_enc_block};
+use xhs_cli::sign::deflate::{gzip_compress, gzip_decompress};
+use xhs_cli::sign::rap::{
     AES_KEY, ALPHABET36, RapRng, SBOX, build_payload, build_rap, encrypt_payload, xxhash32,
 };
-use xhs_search::signcfg::RAP_FINGERPRINT_TEMPLATE_JSON;
+use xhs_cli::signcfg::RAP_FINGERPRINT_TEMPLATE_JSON;
 
 fn template_fp() -> Vec<u8> {
     let v: Value = serde_json::from_str(RAP_FINGERPRINT_TEMPLATE_JSON).unwrap();

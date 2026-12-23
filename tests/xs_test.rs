@@ -1,7 +1,7 @@
 use serde_json::Value;
-use xhs_search::sign::mns::{PackInput, sign_mns0301};
-use xhs_search::sign::xs::{ALPHABET_XS, XsOptions, custom_b64_xs, encode_xs, x4_label};
-use xhs_search::sign::xs_common::{XsCommonOptions, gens9, xs_common};
+use xhs_cli::sign::mns::{PackInput, sign_mns0301};
+use xhs_cli::sign::xs::{ALPHABET_XS, XsOptions, custom_b64_xs, encode_xs, x4_label};
+use xhs_cli::sign::xs_common::{XsCommonOptions, gens9, xs_common};
 
 fn golden() -> Value {
     serde_json::from_str(include_str!("fixtures/sign_golden.json")).unwrap()

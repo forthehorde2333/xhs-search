@@ -1,8 +1,8 @@
 use indexmap::IndexMap;
 use serde_json::Value;
-use xhs_search::sign::b1::{B1Options, format_telemetry, generate_b1};
-use xhs_search::sign::state::{b1_reference, b1_reference_named};
-use xhs_search::sign::xs::ALPHABET_XS;
+use xhs_cli::sign::b1::{B1Options, format_telemetry, generate_b1};
+use xhs_cli::sign::state::{b1_reference, b1_reference_named};
+use xhs_cli::sign::xs::ALPHABET_XS;
 
 fn golden() -> Value {
     serde_json::from_str(include_str!("fixtures/b1_golden.json")).unwrap()

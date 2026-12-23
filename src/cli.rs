@@ -86,7 +86,7 @@ pub async fn cmd_search(env: Option<&str>, keyword: &str, count: usize) -> i32 {
         now_ms() - t0,
         rows.len()
     );
-    println!("  xhs-search.exe fetch \"{}\" --picks 1,3,5", dir.display());
+    println!("  xhs-cli.exe fetch \"{}\" --picks 1,3,5", dir.display());
     println!();
     println!("{}", lines.join("\n"));
     0
@@ -391,7 +391,7 @@ pub fn selftest() -> i32 {
         resolve_home(None).ends_with(".xhs-search"),
         "缺 XHS_HOME 时回退到 home 下"
     );
-    println!("[xhs-search] selftest OK");
+    println!("[xhs-cli] selftest OK");
     0
 }
 
@@ -403,7 +403,7 @@ mod tests {
 
     fn tmp_home(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "xhs-search-cli-check-{}-{}",
+            "xhs-cli-cli-check-{}-{}",
             tag,
             std::process::id()
         ));

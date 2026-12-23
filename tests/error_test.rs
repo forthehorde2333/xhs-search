@@ -1,4 +1,4 @@
-use xhs_search::error::{ErrorKind, classify_response, exit_code_of};
+use xhs_cli::error::{ErrorKind, classify_response, exit_code_of};
 
 #[test]
 fn http_461_is_risk_blocked_and_reads_verify_headers() {

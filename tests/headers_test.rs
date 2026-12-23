@@ -1,12 +1,12 @@
 use std::collections::HashMap;
 
-use xhs_search::config::{CookiePair, resolve_paths};
-use xhs_search::ds;
-use xhs_search::headers::*;
-use xhs_search::http;
-use xhs_search::session::*;
-use xhs_search::sign::state::b1_reference;
-use xhs_search::sign::xs::ALPHABET_XS;
+use xhs_cli::config::{CookiePair, resolve_paths};
+use xhs_cli::ds;
+use xhs_cli::headers::*;
+use xhs_cli::http;
+use xhs_cli::session::*;
+use xhs_cli::sign::state::b1_reference;
+use xhs_cli::sign::xs::ALPHABET_XS;
 
 fn xs_x4(xs: &str) -> String {
     let body = xs.strip_prefix("XYS_").expect("XYS_ prefix");
@@ -225,7 +225,7 @@ fn ds_pair_uses_dsllt_or_null() {
     s.dsl = Some("1783929625569".into());
     s.dsllt = None;
     assert_eq!(ds::ds_pair(&mut s).unwrap(), "null;1783929625569");
-    let now = xhs_search::state::now_ms();
+    let now = xhs_cli::state::now_ms();
     s.dsllt = Some(now);
     assert_eq!(ds::ds_pair(&mut s).unwrap(), format!("{now};1783929625569"));
 }

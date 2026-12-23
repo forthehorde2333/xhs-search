@@ -4,7 +4,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use xhs_search::creator::{creator_rap_fingerprint, build_post_payload};
+use xhs_cli::creator::{creator_rap_fingerprint, build_post_payload};
 
 fn sample_png(path: &std::path::Path) {
     let mut png = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, b'I', b'H', b'D', b'R'];
@@ -110,7 +110,7 @@ fn run_post(args: &[&str], port: u16) -> (i32, String) {
         r#"{"cookies":[{"name":"a1","value":"1a2b3c4d5e6f78901234567890abcdef12345678-1780000000-012345678901234567890123"},{"name":"gid","value":"d0000000000testgid000000000000000000000000"},{"name":"web_session","value":"mock_ws_1"}]}"#,
     ).ok();
     let base = format!("http://127.0.0.1:{}", port);
-    let out = Command::new(env!("CARGO_BIN_EXE_xhs-search"))
+    let out = Command::new(env!("CARGO_BIN_EXE_xhs-cli"))
         .args(args)
         .env("XHS_HOME", &tmp)
         .env("XHS_EDITH_BASE_URL_OVERRIDE", &base)

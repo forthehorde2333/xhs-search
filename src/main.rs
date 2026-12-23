@@ -1,7 +1,7 @@
-use xhs_search::cli::{cmd_check, cmd_fetch, cmd_search, selftest};
-use xhs_search::interact_api::{comment_payload, comment_like_payload, delete_comment_payload, exec_write_post, note_fav_payload, note_like_payload};
-use xhs_search::error::{exit_code_of};
-use xhs_search::login::{clear_pending_state, login_send, login_verify};
+use xhs_cli::cli::{cmd_check, cmd_fetch, cmd_search, selftest};
+use xhs_cli::interact_api::{comment_payload, comment_like_payload, delete_comment_payload, exec_write_post, note_fav_payload, note_like_payload};
+use xhs_cli::error::{exit_code_of};
+use xhs_cli::login::{clear_pending_state, login_send, login_verify};
 
 #[tokio::main]
 async fn main() {
@@ -40,16 +40,16 @@ async fn main() {
         cmd_write_interact(env.as_deref(), &argv).await
     } else {
         println!("用法:");
-        println!("  xhs-search.exe search \"<关键词>\" [条数]");
-        println!("  xhs-search.exe fetch <目录> --picks 1,3,5");
-        println!("  xhs-search.exe login send <手机号>");
-        println!("  xhs-search.exe login verify <手机号> <验证码>");
-        println!("  xhs-search.exe comment <note_id> --text 内容 [--reply ID] [--yes] [--json]");
-        println!("  xhs-search.exe delete-comment <note_id> <comment_id> [--yes] [--json]");
-        println!("  xhs-search.exe like <note_id> [--undo] [--yes] [--json]");
-        println!("  xhs-search.exe fav <note_id> [--undo] [--yes] [--json]");
-        println!("  xhs-search.exe like-comment <note_id> <comment_id> [--undo] [--yes] [--json]");
-        println!("  xhs-search.exe check | --selftest");
+        println!("  xhs-cli.exe search \"<关键词>\" [条数]");
+        println!("  xhs-cli.exe fetch <目录> --picks 1,3,5");
+        println!("  xhs-cli.exe login send <手机号>");
+        println!("  xhs-cli.exe login verify <手机号> <验证码>");
+        println!("  xhs-cli.exe comment <note_id> --text 内容 [--reply ID] [--yes] [--json]");
+        println!("  xhs-cli.exe delete-comment <note_id> <comment_id> [--yes] [--json]");
+        println!("  xhs-cli.exe like <note_id> [--undo] [--yes] [--json]");
+        println!("  xhs-cli.exe fav <note_id> [--undo] [--yes] [--json]");
+        println!("  xhs-cli.exe like-comment <note_id> <comment_id> [--undo] [--yes] [--json]");
+        println!("  xhs-cli.exe check | --selftest");
         0
     };
     std::process::exit(code);
@@ -183,14 +183,14 @@ async fn cmd_write_interact(env: Option<&str>, argv: &[String]) -> i32 {
         return 0;
     }
 
-    let mut session = match xhs_search::session::build_session(env) {
+    let mut session = match xhs_cli::session::build_session(env) {
         Ok(s) => s,
         Err(e) => {
             emit_json(&serde_json::json!({ "ok": false, "msg": e }));
             return 1;
         }
     };
-    if let Err(e) = xhs_search::session::bootstrap(&mut session).await {
+    if let Err(e) = xhs_cli::session::bootstrap(&mut session).await {
         emit_json(&serde_json::json!({ "ok": false, "msg": e }));
         return 1;
     }
@@ -218,8 +218,8 @@ async fn cmd_write_interact(env: Option<&str>, argv: &[String]) -> i32 {
 }
 
 async fn cmd_risk_verify(env: Option<&str>, argv: &[String]) -> i32 {
-    use xhs_search::http::post_api_typed;
-    use xhs_search::risk_verify::{QrScanState, extract_rid, parse_qr_init, parse_qr_status, qr_init_body, qr_status_body};
+    use xhs_cli::http::post_api_typed;
+    use xhs_cli::risk_verify::{QrScanState, extract_rid, parse_qr_init, parse_qr_status, qr_init_body, qr_status_body};
 
     let mut verify_uuid = opt_flag(argv, "--verify-uuid");
     let mut verify_type = opt_flag(argv, "--verify-type").unwrap_or_else(|| "124".to_string());
@@ -227,7 +227,7 @@ async fn cmd_risk_verify(env: Option<&str>, argv: &[String]) -> i32 {
     let timeout_secs: u64 = opt_flag(argv, "--timeout").and_then(|s| s.parse().ok()).unwrap_or(120);
 
     // 安全引导：重跑 websectiga → activate → webprofile（显式命令才执行）
-    let mut sec_session = match xhs_search::login::refresh_security_session(env).await {
+    let mut sec_session = match xhs_cli::login::refresh_security_session(env).await {
         Ok(s) => s,
         Err(e) => {
             emit_json(&serde_json::json!({"ok": false, "msg": format!("安全引导失败：{e}")}));
@@ -237,17 +237,17 @@ async fn cmd_risk_verify(env: Option<&str>, argv: &[String]) -> i32 {
 
     // 若未给 uuid：对只读 user/me 发一次 GET 探针拿 461 头（单次、不重试）
     if verify_uuid.as_deref().unwrap_or("").is_empty() {
-        let mut probe = match xhs_search::session::build_session(env) {
+        let mut probe = match xhs_cli::session::build_session(env) {
             Ok(s) => s,
             Err(e) => {
                 emit_json(&serde_json::json!({"ok": false, "msg": e}));
                 return 1;
             }
         };
-        let overrides = xhs_search::headers::SignOverrides::default();
-        let url = xhs_search::http::full_url("/api/sns/web/v2/user/me");
-        if let Ok((headers, _)) = xhs_search::headers::signed_request_params(&mut probe, "/api/sns/web/v2/user/me", "", "GET", &overrides) {
-            match xhs_search::http::send_request(&probe.client, "GET", &url, &headers, None, Some(std::time::Duration::from_secs(15))).await {
+        let overrides = xhs_cli::headers::SignOverrides::default();
+        let url = xhs_cli::http::full_url("/api/sns/web/v2/user/me");
+        if let Ok((headers, _)) = xhs_cli::headers::signed_request_params(&mut probe, "/api/sns/web/v2/user/me", "", "GET", &overrides) {
+            match xhs_cli::http::send_request(&probe.client, "GET", &url, &headers, None, Some(std::time::Duration::from_secs(15))).await {
                 Ok(raw) => {
                     if raw.status == 461 || raw.status == 471 {
                         verify_uuid = raw.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("verifyuuid")).map(|(_, v)| v.clone());
@@ -282,7 +282,7 @@ async fn cmd_risk_verify(env: Option<&str>, argv: &[String]) -> i32 {
         Ok(v) => v,
         Err(e) => {
             emit_json(&serde_json::json!({"ok": false, "msg": e.message}));
-            return xhs_search::error::exit_code_of(&e);
+            return xhs_cli::error::exit_code_of(&e);
         }
     };
     let qr_url = match parse_qr_init(&init_resp) {
@@ -309,7 +309,7 @@ async fn cmd_risk_verify(env: Option<&str>, argv: &[String]) -> i32 {
             Ok(v) => v,
             Err(e) => {
                 emit_json(&serde_json::json!({"ok": false, "msg": e.message}));
-                return xhs_search::error::exit_code_of(&e);
+                return xhs_cli::error::exit_code_of(&e);
             }
         };
         match parse_qr_status(&resp) {
@@ -329,7 +329,7 @@ async fn cmd_risk_verify(env: Option<&str>, argv: &[String]) -> i32 {
 }
 
 async fn cmd_upload(argv: &[String]) -> i32 {
-    use xhs_search::creator::{image_size, upload_one_image};
+    use xhs_cli::creator::{image_size, upload_one_image};
 
     let has_yes = argv.iter().any(|a| a == "--yes");
     let files: Vec<String> = argv[1..].iter().filter(|a| !a.starts_with("--")).cloned().collect();
@@ -367,7 +367,7 @@ async fn cmd_upload(argv: &[String]) -> i32 {
     }
 
     let env = std::env::var("XHS_HOME").ok();
-    let mut session = match xhs_search::session::build_session(env.as_deref()) {
+    let mut session = match xhs_cli::session::build_session(env.as_deref()) {
         Ok(s) => s,
         Err(e) => {
             emit_json(&serde_json::json!({"ok": false, "msg": e}));
@@ -380,7 +380,7 @@ async fn cmd_upload(argv: &[String]) -> i32 {
             Ok(u) => uploaded.push(serde_json::json!({"file_id": u.file_id, "spectrum": format!("spectrum/{}", u.file_id), "width": u.width, "height": u.height, "mime": u.mime, "bytes": u.file_size})),
             Err(e) => {
                 emit_json(&serde_json::json!({"ok": false, "msg": e.message, "uploaded_so_far": uploaded}));
-                return xhs_search::error::exit_code_of(&e);
+                return xhs_cli::error::exit_code_of(&e);
             }
         }
     }
@@ -395,8 +395,8 @@ async fn cmd_upload(argv: &[String]) -> i32 {
 }
 
 async fn cmd_creator_post(argv: &[String]) -> i32 {
-    use xhs_search::creator::{build_post_payload, post_note_typed, search_topic_name, upload_one_image};
-    use xhs_search::error::exit_code_of;
+    use xhs_cli::creator::{build_post_payload, post_note_typed, search_topic_name, upload_one_image};
+    use xhs_cli::error::exit_code_of;
 
     let has_yes = argv.iter().any(|a| a == "--yes");
     let is_private = argv.iter().any(|a| a == "--private");
@@ -477,7 +477,7 @@ async fn cmd_creator_post(argv: &[String]) -> i32 {
     }
 
     let env = std::env::var("XHS_HOME").ok();
-    let mut session = match xhs_search::session::build_session(env.as_deref()) {
+    let mut session = match xhs_cli::session::build_session(env.as_deref()) {
         Ok(s) => s,
         Err(e) => {
             emit_json(&serde_json::json!({"ok": false, "msg": e}));
@@ -486,7 +486,7 @@ async fn cmd_creator_post(argv: &[String]) -> i32 {
     };
     // 若 session 缺 user_id，跑只读 bootstrap 获取（写请求前确认会话可用）
     if session.user_id.is_none() {
-        if let Err(e) = xhs_search::session::bootstrap(&mut session).await {
+        if let Err(e) = xhs_cli::session::bootstrap(&mut session).await {
             emit_json(&serde_json::json!({"ok": false, "msg": format!("会话检查失败：{e}")}));
             return 1;
         }

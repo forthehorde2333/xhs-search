@@ -1,4 +1,4 @@
-use xhs_search::creator::{
+use xhs_cli::creator::{
     image_size, permit_first, ros_auth_header, ros_signature,
 };
 
@@ -67,7 +67,7 @@ fn upload_cli_dry_run_zero_network_and_invalid_file_exit_2() {
     let p = tmp.join("a.png");
     std::fs::write(&p, &png).unwrap();
 
-    let out = Command::new(env!("CARGO_BIN_EXE_xhs-search"))
+    let out = Command::new(env!("CARGO_BIN_EXE_xhs-cli"))
         .arg("upload").arg(&p)
         .env("XHS_EDITH_BASE_URL_OVERRIDE", "http://127.0.0.1:1")
         .output().unwrap();
@@ -79,7 +79,7 @@ fn upload_cli_dry_run_zero_network_and_invalid_file_exit_2() {
 
     let bad = tmp.join("bad.bin");
     std::fs::write(&bad, b"junk").unwrap();
-    let out2 = Command::new(env!("CARGO_BIN_EXE_xhs-search"))
+    let out2 = Command::new(env!("CARGO_BIN_EXE_xhs-cli"))
         .arg("upload").arg(&bad)
         .output().unwrap();
     assert_eq!(out2.status.code(), Some(2));

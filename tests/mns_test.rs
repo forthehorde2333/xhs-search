@@ -1,4 +1,4 @@
-use xhs_search::sign::mns::{
+use xhs_cli::sign::mns::{
     PackInput, base58_custom, base64_custom, dsf, env_fp, pack_plaintext, sign_mns0101,
     sign_mns0201, sign_mns0301,
 };

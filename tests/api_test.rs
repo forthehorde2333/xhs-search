@@ -1,4 +1,4 @@
-use xhs_search::api::{
+use xhs_cli::api::{
     int_to_base36, map_comments, map_note, map_search_items, num, parse_note_url, urlencode,
     uuid_v4,
 };

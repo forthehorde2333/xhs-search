@@ -4,13 +4,13 @@ use indexmap::IndexMap;
 use md5::{Digest, Md5};
 use rand::{RngExt, TryRng};
 use serde_json::json;
-use xhs_search::crypto::a1::{A1_CHARSET, crc32_ieee, generate_a1, web_id};
-use xhs_search::login::{
+use xhs_cli::crypto::a1::{A1_CHARSET, crc32_ieee, generate_a1, web_id};
+use xhs_cli::login::{
     PendingLogin, build_login_headers, clear_pending_state, login_verify, map_user_me_guest,
     pending_path, read_pending, serialize_cookies_json, write_pending,
 };
-use xhs_search::sign::mns::{PackInput, sign_mns0101, sign_mns0201, sign_mns0301};
-use xhs_search::websectiga::generate_websectiga;
+use xhs_cli::sign::mns::{PackInput, sign_mns0101, sign_mns0201, sign_mns0301};
+use xhs_cli::websectiga::generate_websectiga;
 
 struct StepRng {
     n: u32,
@@ -435,7 +435,7 @@ fn websectiga_realistic_jsvmp_matches_reference_cli() {
 fn login_verify_without_pending_returns_json() {
     let dir = std::env::temp_dir().join(format!("xhs-login-verify-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let res = xhs_search::http::block_on(login_verify(
+    let res = xhs_cli::http::block_on(login_verify(
         Some(dir.to_str().unwrap()),
         "13800000000",
         "123456",
@@ -448,7 +448,7 @@ fn login_verify_without_pending_returns_json() {
 
 #[test]
 fn login_signing_tier_selection_matches_reference_profiles() {
-    use xhs_search::state::{login_mns_profile, resolve_mns_tier};
+    use xhs_cli::state::{login_mns_profile, resolve_mns_tier};
     // 冷启动 security 接口走 0201，登录/激活走 0101，指纹就绪后统一 0301。
     assert_eq!(resolve_mns_tier("/api/sec/v1/scripting", false), "0201");
     assert_eq!(resolve_mns_tier("/api/redcaptcha/v2/getconfig", false), "0201");
@@ -466,7 +466,7 @@ fn login_signing_tier_selection_matches_reference_profiles() {
 #[test]
 fn clear_pending_state_removes_pending_file_idempotently() {
     let dir = std::env::temp_dir().join(format!("xhs-login-clear-{}", std::process::id()));
-    let paths = xhs_search::config::resolve_paths(Some(dir.to_str().unwrap()));
+    let paths = xhs_cli::config::resolve_paths(Some(dir.to_str().unwrap()));
     let path = pending_path(&paths);
     let _ = std::fs::remove_dir_all(&dir);
     let mut cookies = IndexMap::new();
