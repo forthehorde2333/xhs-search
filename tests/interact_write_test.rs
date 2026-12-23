@@ -22,7 +22,7 @@ fn spawn_mock(status_line: &str, extra_headers: &str, body: &str) -> MockServer 
     thread::spawn(move || {
         listener.set_nonblocking(true).ok();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
-        let mut count = 0;
+        let mut req_counter = 0;
         while std::time::Instant::now() < deadline {
             let sl = sl0.clone();
             let eh = eh0.clone();

@@ -69,12 +69,15 @@ async fn cmd_login(env: Option<&str>, argv: &[String]) -> i32 {
     let valid = match sub {
         "send" => !phone.is_empty(),
         "verify" => !phone.is_empty() && !code.is_empty(),
+        "import-cookie" => {
+            return cmd_import_cookie(env, argv);
+        }
         _ => false,
     };
     if !valid {
         emit_json(&serde_json::json!({
             "ok": false,
-            "msg": "usage: send <phone> | verify <phone> <code>"
+            "msg": "用法：login send <手机号> 或 login verify <手机号> <验证码>"
         }));
         return 0;
     }
@@ -178,6 +181,7 @@ async fn cmd_write_interact(env: Option<&str>, argv: &[String]) -> i32 {
             "action": cmd,
             "endpoint": endpoint,
             "preview": payload,
+            "warning": payload.get("content").and_then(|c| c.as_str()).and_then(xhs_cli::creator::risk_warning),
             "msg": "预览：未发送任何请求；确认无误后加 --yes 才会执行"
         }));
         return 0;
@@ -200,6 +204,7 @@ async fn cmd_write_interact(env: Option<&str>, argv: &[String]) -> i32 {
                 "ok": true,
                 "dry_run": false,
                 "action": cmd,
+                "warning": payload.get("content").and_then(|c| c.as_str()).and_then(xhs_cli::creator::risk_warning),
                 "result": v,
                 "tip": "写请求已提交一次；平台可能存在审核或影子折叠，请勿重复发送，可稍后人工查看公开状态"
             }));
@@ -471,6 +476,7 @@ async fn cmd_creator_post(argv: &[String]) -> i32 {
             "local_images": imgs,
             "topics": topics,
             "privacy_type": privacy_type,
+            "warning": xhs_cli::creator::risk_warning(&format!("{title_v} {text_v}")),
             "msg": "预览：未上传图片、未发布；确认无误后加 --yes 才会按【话题查询 → 图片上传 → 发布】顺序执行"
         }));
         return 0;
@@ -524,6 +530,7 @@ async fn cmd_creator_post(argv: &[String]) -> i32 {
                 "ok": true,
                 "dry_run": false,
                 "action": "post",
+                "warning": xhs_cli::creator::risk_warning(&format!("{title_v} {desc}")),
                 "result": v,
                 "tip": "笔记发布请求已提交一次；平台可能存在审核，请稍后人工确认公开状态，切勿重复发布"
             }));
@@ -540,6 +547,39 @@ async fn cmd_creator_post(argv: &[String]) -> i32 {
                 "tip": "发布接口绝不自动重试，请稍后人工检查是否已发出或处于审核"
             }));
             code
+        }
+    }
+}
+
+fn cmd_import_cookie(env: Option<&str>, argv: &[String]) -> i32 {
+    use std::io::Read;
+    let arg_ck = argv.iter().skip(2).find(|a| !a.starts_with("--")).cloned();
+    let ck = arg_ck.or_else(|| {
+        let mut s = String::new();
+        std::io::stdin().read_to_string(&mut s).ok().map(|_| s.trim().to_string())
+    }).unwrap_or_default();
+    if !ck.contains("a1=") {
+        emit_json(&serde_json::json!({"ok": false, "msg": "cookie 中必须包含 a1= 字段（如 'a1=xxx; web_session=yyy'）"}));
+        return 2;
+    }
+    let home = xhs_cli::config::resolve_paths(env);
+    std::fs::create_dir_all(&home.root.join("bin")).ok();
+    let items: Vec<serde_json::Value> = ck.split(';').filter_map(|part| {
+        let mut kv = part.trim().splitn(2, '=');
+        let k = kv.next()?.trim();
+        let v = kv.next()?.trim();
+        if k.is_empty() { return None; }
+        Some(serde_json::json!({"name": k, "value": v}))
+    }).collect();
+    let wrapped = serde_json::json!({"cookies": items}).to_string();
+    match std::fs::write(&home.cookie, wrapped) {
+        Ok(_) => {
+            emit_json(&serde_json::json!({"ok": true, "msg": "cookie 已写入 cookies.json"}));
+            0
+        }
+        Err(e) => {
+            emit_json(&serde_json::json!({"ok": false, "msg": format!("写入失败：{e}")}));
+            1
         }
     }
 }

@@ -131,8 +131,9 @@ pub async fn get_permit(session: &mut crate::session::Session) -> Result<PermitI
     let api = "/api/media/v1/upload/creator/permit?biz_name=spectrum&scene=image&file_count=1&version=1&source=web";
     let url = crate::http::full_url(api);
     let overrides = crate::headers::SignOverrides::default();
-    let (headers, _) = crate::headers::signed_request_params(session, api, "", "GET", &overrides)
+    let (headers_raw, _) = crate::headers::signed_request_params(session, api, "", "GET", &overrides)
         .map_err(|e| business_err(format!("permit 签名失败：{e}")))?;
+    let headers = with_creator_origin(headers_raw);
     let raw = crate::http::send_request(&session.client, "GET", &url, &headers, None, Some(std::time::Duration::from_secs(30)))
         .await
         .map_err(|e| business_err(format!("permit 请求失败：{e}")))?;
@@ -296,7 +297,7 @@ pub async fn search_topic_name(session: &mut crate::session::Session, keyword: &
         "suggest_topic_request": { "title": "", "desc": format!("#{keyword}") },
         "page": { "page_size": 20, "page": 1 }
     });
-    let v = crate::http::post_api_typed(session, api, &body.to_string()).await?;
+    let v = post_creator_api(session, api, &body.to_string()).await?;
     let arr = v.pointer("/data/result").and_then(|a| a.as_array())
         .or_else(|| v.pointer("/data/topics").and_then(|a| a.as_array()));
     if let Some(first) = arr.and_then(|a| a.first()) {
@@ -325,13 +326,64 @@ pub async fn post_note_typed(
     let overrides = crate::headers::SignOverrides {
         ..crate::headers::SignOverrides::default()
     };
-    let (mut headers, body) = crate::headers::signed_request_params(session, api, &data, "POST", &overrides)
+    let (headers_raw, body) = crate::headers::signed_request_params(session, api, &data, "POST", &overrides)
         .map_err(|e| business_err(format!("发布签名失败：{e}")))?;
+    let mut headers = with_creator_origin(headers_raw);
     let insert_pos = headers.iter().position(|(k, _)| k == "x-s-common").map(|i| i + 1).unwrap_or(headers.len());
     headers.insert(insert_pos, ("x-rap-param".to_string(), x_rap));
     let url = crate::http::full_url(api);
     let raw = crate::http::send_request(&session.client, "POST", &url, &headers, Some(body.as_str()), Some(std::time::Duration::from_secs(30)))
         .await
         .map_err(|e| business_err(format!("发布请求失败：{e}")))?;
+    let host = crate::headers::host_of(&url);
+    crate::session::merge_response_cookies(session, &raw.set_cookies, &host);
     crate::error::classify_response(raw.status, &raw.body, &raw.headers)
+}
+
+/// 发送带创作者 Referer/Origin 的 POST 请求并合并 Set-Cookie。
+pub async fn post_creator_api(
+    session: &mut crate::session::Session,
+    api: &str,
+    data_json: &str,
+) -> Result<Value, ApiError> {
+    let overrides = crate::headers::SignOverrides::default();
+    let (headers_raw, body) = crate::headers::signed_request_params(session, api, data_json, "POST", &overrides)
+        .map_err(|e| business_err(e))?;
+    let headers = with_creator_origin(headers_raw);
+    let url = crate::http::full_url(api);
+    let raw = crate::http::send_request(&session.client, "POST", &url, &headers, Some(body.as_str()), Some(std::time::Duration::from_secs(30)))
+        .await
+        .map_err(|e| business_err(e))?;
+    let host = crate::headers::host_of(&url);
+    crate::session::merge_response_cookies(session, &raw.set_cookies, &host);
+    crate::error::classify_response(raw.status, &raw.body, &raw.headers)
+}
+
+/// 导流内容提醒：只警告不阻断（检测微信号/V信/11位手机号/二维码/群聊等常见特征）。
+pub fn risk_warning(text: &str) -> Option<String> {
+    let lower = text.to_lowercase();
+    let kws = ["微信", "vx", "wxid", "加v", "二维码", "扫码", "群聊", "加群", "公众号"];
+    for kw in kws {
+        if lower.contains(kw) {
+            return Some(format!("内容包含疑似站外导流特征（{kw}），平台社区规范对此限流/折叠风险较高"));
+        }
+    }
+    let digits: String = lower.chars().map(|ch| if ch.is_ascii_digit() { ch } else { ' ' }).collect();
+    for token in digits.split_whitespace() {
+        if token.len() == 11 && token.starts_with('1') {
+            return Some("内容包含 11 位手机号，疑似站外联系方式，存在限流或处罚风险".to_string());
+        }
+    }
+    None
+}
+
+fn with_creator_origin(headers: Vec<(String, String)>) -> Vec<(String, String)> {
+    headers
+        .into_iter()
+        .map(|(k, v)| match k.as_str() {
+            "origin" => ("origin".to_string(), "https://creator.xiaohongshu.com".to_string()),
+            "referer" => ("referer".to_string(), "https://creator.xiaohongshu.com/".to_string()),
+            other => (other.to_string(), v),
+        })
+        .collect()
 }

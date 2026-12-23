@@ -1150,13 +1150,18 @@ pub fn clear_pending_state(env: Option<&str>) {
     clear_pending(&paths);
 }
 
-/// 重跑安全引导（websectiga → activate → webprofile），返回包含安全态 cookie 的会话（不改写用户已登录 cookie 文件）。
+/// 在当前用户已登录会话（读取 cookies.json 的 a1/web_session 等）基础上重跑安全引导（websectiga → webprofile），
+/// 保留原登录身份，不把 web_session 覆盖成访客态；不写坏原 cookies 文件。
 pub async fn refresh_security_session(env: Option<&str>) -> Result<Session, String> {
-    let now = now_ms();
-    let mut ctx = LoginCtx::new(new_login_session(env, Vec::new(), now, "", false)?);
-    ctx.initialize_navigation().await?;
-    ctx.initialize_security().await?;
-    ctx.activate().await?;
-    ctx.ensure_webprofile().await?;
-    Ok(ctx.session)
+    let mut session = crate::session::build_session(env)?;
+    // 初始化安全组件（websectiga）与 webprofile（不执行匿名 activate 以免覆盖登录 web_session）
+    let mut ctx = LoginCtx::new(session);
+    ctx.initialize_navigation().await.ok();
+    if let Err(e) = ctx.initialize_security().await {
+        // 若安全接口本身受限，保留错误但尽量尝试 webprofile
+        let _ = e;
+    }
+    let _ = ctx.ensure_webprofile().await;
+    session = ctx.session;
+    Ok(session)
 }

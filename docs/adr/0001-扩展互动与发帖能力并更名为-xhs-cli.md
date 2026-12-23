@@ -17,4 +17,4 @@ Status: Accepted
 ## 后果
 
 - 习惯旧命令 `xhs-search` 的用户升级后需改用 `xhs-cli`；GitHub 仓库改名后旧仓库 URL 由平台跳转兜底。
-- 发布接口使用创作页专用 436B RAP 指纹模板（参考 Spider_XHS MIT 源码常量），后续平台调整模板时需要同步更新 `assets/creator_rap_436.hex`。
+- 发布接口使用创作页专用 436B RAP 指纹模板（参考 Spider_XHS MIT 源码常量），后续平台调整模板时需要同步更新发布指纹模板资产。

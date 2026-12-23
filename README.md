@@ -38,6 +38,7 @@
   ```bash
   xhs-cli login send <手机号>           # 发送验证码
   xhs-cli login verify <手机号> <验证码> # 提交验证码并写回 cookies.json
+  xhs-cli login import-cookie "a1=...; web_session=..." # 导入已有 cookie 字符串（也可管道从 stdin 读入）
   ```
 
 - 注意：小红书的 HttpOnly `web_session` 无法通过 `document.cookie` 直接读取；同一账号多处网页端登录可能互相踢下线。
@@ -65,6 +66,7 @@ xhs-cli like-comment <note_id> <comment_id> [--undo] [--yes] [--json]
 ```
 
 - **不加 `--yes`**：输出 `{"ok":true,"dry_run":true,"preview":...}`，退出码 0，不发任何网络请求。
+- **导流风险提示**：若评论或笔记文案包含微信/手机号/扫码加群等疑似站外导流特征，预览与实发结果会附带 `warning` 字段提醒限流风险（仅提醒，不阻断）。
 - **加 `--yes`**：执行一次真实请求。成功后返回 `ok:true` 表示服务端已受理，但**平台可能进行机器审核或影子折叠**，请稍后人工确认是否公开可见。
 
 ### 图片上传与图文发帖（写操作）

@@ -247,6 +247,37 @@ pub async fn post_api_typed(
     crate::error::classify_response(raw.status, &raw.body, &raw.headers)
 }
 
+/// 发送带类型的 GET 请求（只读探针或会话引导检查用，单次不重试）。
+pub async fn get_api_typed(
+    session: &mut Session,
+    api: &str,
+) -> Result<serde_json::Value, crate::error::ApiError> {
+    let overrides = SignOverrides::default();
+    let (headers, _) = signed_request_params(session, api, "", "GET", &overrides).map_err(|e| {
+        crate::error::ApiError {
+            kind: crate::error::ErrorKind::Business,
+            code: None,
+            message: e,
+            verify_type: None,
+            verify_uuid: None,
+        }
+    })?;
+    let url = full_url(api);
+    let client = session.client.clone();
+    let host = host_of(&url);
+    let raw = send_request(&client, "GET", &url, &headers, None, None).await.map_err(|e| crate::error::ApiError {
+        kind: crate::error::ErrorKind::Business,
+        code: None,
+        message: e,
+        verify_type: None,
+        verify_uuid: None,
+    })?;
+    if !raw.set_cookies.is_empty() {
+        merge_response_cookies(session, &raw.set_cookies, &host);
+    }
+    crate::error::classify_response(raw.status, &raw.body, &raw.headers)
+}
+
 /// GET 并解析 JSON（异步）。
 pub async fn get_json_async(session: &mut Session, api: &str) -> Result<serde_json::Value, String> {
     request_json_async(session, api, "", "GET").await
