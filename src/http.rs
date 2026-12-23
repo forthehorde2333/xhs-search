@@ -15,6 +15,7 @@ pub struct RawResponse {
     pub status: u16,
     pub body: String,
     pub set_cookies: Vec<(String, String)>,
+    pub headers: Vec<(String, String)>,
 }
 
 /// 构造 wreq 客户端：Chrome149 模拟 + 30s 超时。
@@ -121,6 +122,11 @@ pub async fn send_request(
             format!("请求失败 {method} {safe_url}: {detail}")
         })?;
     let status = resp.status().as_u16();
+    let all_headers: Vec<(String, String)> = resp
+        .headers()
+        .iter()
+        .map(|(k, v)| (k.as_str().to_ascii_lowercase(), v.to_str().unwrap_or("").to_string()))
+        .collect();
     let set_cookie_vals: Vec<String> = resp
         .headers()
         .get_all("set-cookie")
@@ -154,10 +160,16 @@ pub async fn send_request(
         status,
         body,
         set_cookies,
+        headers: all_headers,
     })
 }
 
-fn full_url(api: &str) -> String {
+pub(crate) fn full_url(api: &str) -> String {
+    if let Ok(ov) = std::env::var("XHS_EDITH_BASE_URL_OVERRIDE") {
+        if !ov.trim().is_empty() && api.starts_with('/') {
+            return format!("{}{}", ov.trim_end_matches('/'), api);
+        }
+    }
     if api.starts_with("http://") || api.starts_with("https://") {
         api.to_string()
     } else {
@@ -199,6 +211,40 @@ pub async fn request_json_async(
         merge_response_cookies(session, &raw.set_cookies, &host);
     }
     parse_json_body(raw.status, &raw.body, &url)
+}
+
+/// 发送带签名的 POST 请求并保留 ApiError 类型（写操作专用：单次请求，绝不重试）。
+pub async fn post_api_typed(
+    session: &mut Session,
+    api: &str,
+    data_json: &str,
+) -> Result<serde_json::Value, crate::error::ApiError> {
+    let overrides = SignOverrides::default();
+    let (headers, body) = signed_request_params(session, api, data_json, "POST", &overrides).map_err(|e| {
+        crate::error::ApiError {
+            kind: crate::error::ErrorKind::Business,
+            code: None,
+            message: e,
+            verify_type: None,
+            verify_uuid: None,
+        }
+    })?;
+    let url = full_url(api);
+    let client = session.client.clone();
+    let host = host_of(&url);
+    let raw = send_request(&client, "POST", &url, &headers, Some(body.as_str()), None)
+        .await
+        .map_err(|e| crate::error::ApiError {
+            kind: crate::error::ErrorKind::Business,
+            code: None,
+            message: e,
+            verify_type: None,
+            verify_uuid: None,
+        })?;
+    if !raw.set_cookies.is_empty() {
+        merge_response_cookies(session, &raw.set_cookies, &host);
+    }
+    crate::error::classify_response(raw.status, &raw.body, &raw.headers)
 }
 
 /// GET 并解析 JSON（异步）。
