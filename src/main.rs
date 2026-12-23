@@ -30,6 +30,8 @@ async fn main() {
         cmd_check(env.as_deref())
     } else if argv.first().map(|s| s.as_str()) == Some("login") {
         cmd_login(env.as_deref(), &argv).await
+    } else if argv.first().map(|s| s.as_str()) == Some("risk-verify") {
+        cmd_risk_verify(env.as_deref(), &argv).await
     } else if matches!(argv.first().map(|s| s.as_str()), Some("comment" | "delete-comment" | "like" | "fav" | "like-comment")) {
         cmd_write_interact(env.as_deref(), &argv).await
     } else {
@@ -209,4 +211,115 @@ async fn cmd_write_interact(env: Option<&str>, argv: &[String]) -> i32 {
             exit_code_of(&e)
         }
     }
+}
+
+async fn cmd_risk_verify(env: Option<&str>, argv: &[String]) -> i32 {
+    use xhs_search::http::post_api_typed;
+    use xhs_search::risk_verify::{QrScanState, extract_rid, parse_qr_init, parse_qr_status, qr_init_body, qr_status_body};
+
+    let mut verify_uuid = opt_flag(argv, "--verify-uuid");
+    let mut verify_type = opt_flag(argv, "--verify-type").unwrap_or_else(|| "124".to_string());
+    let verify_biz = opt_flag(argv, "--verify-biz").unwrap_or_else(|| "461".to_string());
+    let timeout_secs: u64 = opt_flag(argv, "--timeout").and_then(|s| s.parse().ok()).unwrap_or(120);
+
+    // 安全引导：重跑 websectiga → activate → webprofile（显式命令才执行）
+    let mut sec_session = match xhs_search::login::refresh_security_session(env).await {
+        Ok(s) => s,
+        Err(e) => {
+            emit_json(&serde_json::json!({"ok": false, "msg": format!("安全引导失败：{e}")}));
+            return 1;
+        }
+    };
+
+    // 若未给 uuid：对只读 user/me 发一次 GET 探针拿 461 头（单次、不重试）
+    if verify_uuid.as_deref().unwrap_or("").is_empty() {
+        let mut probe = match xhs_search::session::build_session(env) {
+            Ok(s) => s,
+            Err(e) => {
+                emit_json(&serde_json::json!({"ok": false, "msg": e}));
+                return 1;
+            }
+        };
+        let overrides = xhs_search::headers::SignOverrides::default();
+        let url = xhs_search::http::full_url("/api/sns/web/v2/user/me");
+        if let Ok((headers, _)) = xhs_search::headers::signed_request_params(&mut probe, "/api/sns/web/v2/user/me", "", "GET", &overrides) {
+            match xhs_search::http::send_request(&probe.client, "GET", &url, &headers, None, Some(std::time::Duration::from_secs(15))).await {
+                Ok(raw) => {
+                    if raw.status == 461 || raw.status == 471 {
+                        verify_uuid = raw.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("verifyuuid")).map(|(_, v)| v.clone());
+                        if let Some(vt) = raw.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("verifytype")).map(|(_, v)| v.clone()) {
+                            verify_type = vt;
+                        }
+                    } else {
+                        emit_json(&serde_json::json!({
+                            "ok": true,
+                            "msg": format!("当前会话未触发验证码风控（探针返回 HTTP {}），无需解封", raw.status),
+                            "need_verify": false
+                        }));
+                        return 0;
+                    }
+                }
+                Err(e) => {
+                    emit_json(&serde_json::json!({"ok": false, "msg": format!("只读探针失败：{e}")}));
+                    return 1;
+                }
+            }
+        }
+    }
+
+    let Some(vuuid) = verify_uuid.filter(|s| !s.is_empty()) else {
+        emit_json(&serde_json::json!({"ok": false, "msg": "未获取到 verifyUuid，请用 --verify-uuid 与 --verify-type 显式指定"}));
+        return 2;
+    };
+
+    let init_ep = "/api/redcaptcha/v2/qr/init";
+    let init_body = qr_init_body(&vuuid, &verify_type, &verify_biz);
+    let init_resp = match post_api_typed(&mut sec_session, init_ep, &init_body.to_string()).await {
+        Ok(v) => v,
+        Err(e) => {
+            emit_json(&serde_json::json!({"ok": false, "msg": e.message}));
+            return xhs_search::error::exit_code_of(&e);
+        }
+    };
+    let qr_url = match parse_qr_init(&init_resp) {
+        Ok(u) => u,
+        Err(msg) => {
+            emit_json(&serde_json::json!({"ok": false, "msg": msg}));
+            return 1;
+        }
+    };
+    let Some(rid) = extract_rid(&init_resp) else {
+        emit_json(&serde_json::json!({"ok": true, "qr_url": qr_url, "msg": "已生成二维码链接（响应未含 rid，无法轮询），请用 App 扫码并自行确认验证结果"}));
+        return 0;
+    };
+
+    eprintln!("请用【小红书 App】扫描或打开以下链接完成验证（有效期约 120 秒）：\n{qr_url}");
+    emit_json(&serde_json::json!({"ok": true, "stage": "qr_ready", "qr_url": qr_url, "rid": rid}));
+
+    let started = std::time::Instant::now();
+    let status_ep = "/api/redcaptcha/v2/qr/status/query";
+    let body = qr_status_body(&rid).to_string();
+    while started.elapsed().as_secs() < timeout_secs {
+        tokio::time::sleep(std::time::Duration::from_millis(2000)).await;
+        let resp = match post_api_typed(&mut sec_session, status_ep, &body).await {
+            Ok(v) => v,
+            Err(e) => {
+                emit_json(&serde_json::json!({"ok": false, "msg": e.message}));
+                return xhs_search::error::exit_code_of(&e);
+            }
+        };
+        match parse_qr_status(&resp) {
+            QrScanState::Passed => {
+                emit_json(&serde_json::json!({"ok": true, "verified": true, "msg": "扫码验证已通过"}));
+                return 0;
+            }
+            QrScanState::Failed => {
+                emit_json(&serde_json::json!({"ok": false, "msg": "扫码验证被取消、失败或二维码过期"}));
+                return 4;
+            }
+            QrScanState::Waiting => {}
+        }
+    }
+    emit_json(&serde_json::json!({"ok": false, "msg": format!("等待扫码超时（{timeout_secs} 秒）")}));
+    4
 }

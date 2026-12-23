@@ -1149,3 +1149,14 @@ pub fn clear_pending_state(env: Option<&str>) {
     let paths = resolve_paths(env);
     clear_pending(&paths);
 }
+
+/// 重跑安全引导（websectiga → activate → webprofile），返回包含安全态 cookie 的会话（不改写用户已登录 cookie 文件）。
+pub async fn refresh_security_session(env: Option<&str>) -> Result<Session, String> {
+    let now = now_ms();
+    let mut ctx = LoginCtx::new(new_login_session(env, Vec::new(), now, "", false)?);
+    ctx.initialize_navigation().await?;
+    ctx.initialize_security().await?;
+    ctx.activate().await?;
+    ctx.ensure_webprofile().await?;
+    Ok(ctx.session)
+}

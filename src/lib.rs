@@ -10,6 +10,7 @@ pub mod interact_api;
 pub mod login;
 pub mod output;
 pub mod profile;
+pub mod risk_verify;
 pub mod session;
 pub mod sign;
 pub mod signcfg;

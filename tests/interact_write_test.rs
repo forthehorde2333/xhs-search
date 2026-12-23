@@ -32,7 +32,7 @@ fn spawn_mock(status_line: &str, extra_headers: &str, body: &str) -> MockServer 
                     stream.set_nonblocking(false).ok();
                     let mut buf = Vec::new();
                     let mut tmp = [0u8; 4096];
-                    let mut expected: Option<usize> = None;
+                    let mut expected = None;
                     loop {
                         match stream.read(&mut tmp) {
                             Ok(0) => break,

@@ -164,7 +164,7 @@ pub async fn send_request(
     })
 }
 
-pub(crate) fn full_url(api: &str) -> String {
+pub fn full_url(api: &str) -> String {
     if let Ok(ov) = std::env::var("XHS_EDITH_BASE_URL_OVERRIDE") {
         if !ov.trim().is_empty() && api.starts_with('/') {
             return format!("{}{}", ov.trim_end_matches('/'), api);
