@@ -30,6 +30,8 @@ async fn main() {
         cmd_check(env.as_deref())
     } else if argv.first().map(|s| s.as_str()) == Some("login") {
         cmd_login(env.as_deref(), &argv).await
+    } else if argv.first().map(|s| s.as_str()) == Some("upload") {
+        cmd_upload(&argv).await
     } else if argv.first().map(|s| s.as_str()) == Some("risk-verify") {
         cmd_risk_verify(env.as_deref(), &argv).await
     } else if matches!(argv.first().map(|s| s.as_str()), Some("comment" | "delete-comment" | "like" | "fav" | "like-comment")) {
@@ -322,4 +324,70 @@ async fn cmd_risk_verify(env: Option<&str>, argv: &[String]) -> i32 {
     }
     emit_json(&serde_json::json!({"ok": false, "msg": format!("等待扫码超时（{timeout_secs} 秒）")}));
     4
+}
+
+async fn cmd_upload(argv: &[String]) -> i32 {
+    use xhs_search::creator::{image_size, upload_one_image};
+
+    let has_yes = argv.iter().any(|a| a == "--yes");
+    let files: Vec<String> = argv[1..].iter().filter(|a| !a.starts_with("--")).cloned().collect();
+    if files.is_empty() {
+        emit_json(&serde_json::json!({"ok": false, "msg": "请至少指定一张图片路径：upload <图片路径>... [--yes] [--json]"}));
+        return 2;
+    }
+    let mut file_info = Vec::new();
+    for f in &files {
+        let p = std::path::Path::new(f);
+        match std::fs::read(p) {
+            Ok(bytes) => match image_size(&bytes) {
+                Some((w, h, mime)) => file_info.push(serde_json::json!({"path": f, "bytes": bytes.len(), "width": w, "height": h, "mime": mime})),
+                None => {
+                    emit_json(&serde_json::json!({"ok": false, "msg": format!("不支持的图片格式或无法解析宽高：{f}")}));
+                    return 2;
+                }
+            },
+            Err(e) => {
+                emit_json(&serde_json::json!({"ok": false, "msg": format!("读取图片失败 {f}：{e}")}));
+                return 2;
+            }
+        }
+    }
+
+    if !has_yes {
+        emit_json(&serde_json::json!({
+            "ok": true,
+            "dry_run": true,
+            "action": "upload",
+            "files": file_info,
+            "msg": "预览：未请求上传许可也未上传任何文件；确认无误后加 --yes 才会上传"
+        }));
+        return 0;
+    }
+
+    let env = std::env::var("XHS_HOME").ok();
+    let mut session = match xhs_search::session::build_session(env.as_deref()) {
+        Ok(s) => s,
+        Err(e) => {
+            emit_json(&serde_json::json!({"ok": false, "msg": e}));
+            return 1;
+        }
+    };
+    let mut uploaded = Vec::new();
+    for f in &files {
+        match upload_one_image(&mut session, std::path::Path::new(f)).await {
+            Ok(u) => uploaded.push(serde_json::json!({"file_id": u.file_id, "spectrum": format!("spectrum/{}", u.file_id), "width": u.width, "height": u.height, "mime": u.mime, "bytes": u.file_size})),
+            Err(e) => {
+                emit_json(&serde_json::json!({"ok": false, "msg": e.message, "uploaded_so_far": uploaded}));
+                return xhs_search::error::exit_code_of(&e);
+            }
+        }
+    }
+    emit_json(&serde_json::json!({
+        "ok": true,
+        "dry_run": false,
+        "action": "upload",
+        "images": uploaded,
+        "tip": "图片已上传到小红书图床（图床文件不可自行删除），可使用 file_id / spectrum 用于后续发帖"
+    }));
+    0
 }
