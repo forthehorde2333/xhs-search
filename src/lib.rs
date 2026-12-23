@@ -6,6 +6,7 @@ pub mod ds;
 pub mod error;
 pub mod headers;
 pub mod http;
+pub mod interact_api;
 pub mod login;
 pub mod output;
 pub mod profile;
