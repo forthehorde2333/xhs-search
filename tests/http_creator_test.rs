@@ -56,11 +56,10 @@ fn spawn_mock(status_line: &str, extra_headers: &str, body: &str) -> MockServer 
                             Ok(0) => break,
                             Ok(n) => {
                                 raw.extend_from_slice(&buf[..n]);
-                                let s = String::from_utf8_lossy(&raw);
-                                if let Some(pos) = s.find("\r\n\r\n") {
-                                    let head = &s[..pos];
+                                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
                                     let mut cl = 0usize;
-                                    for line in head.lines() {
+                                    let header_text = String::from_utf8_lossy(&raw[..pos]);
+                                    for line in header_text.lines() {
                                         let lower = line.to_ascii_lowercase();
                                         if let Some(v) = lower.strip_prefix("content-length:") {
                                             cl = v.trim().parse().unwrap_or(0);
@@ -82,6 +81,8 @@ fn spawn_mock(status_line: &str, extra_headers: &str, body: &str) -> MockServer 
                     );
                     let _ = stream.write_all(resp.as_bytes());
                     let _ = stream.flush();
+                    let _ = stream.shutdown(std::net::Shutdown::Both);
+                    std::thread::sleep(std::time::Duration::from_millis(20));
                 }
                 Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     if started.elapsed() > Duration::from_secs(20) {

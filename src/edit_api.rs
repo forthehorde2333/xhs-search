@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
-use crate::error::{ApiError, ErrorKind};
+use crate::error::{ApiError, ErrorKind, exit_code_of};
 use crate::http::get_creator_api_typed;
 use crate::session::Session;
 
@@ -111,13 +111,27 @@ fn business_err(code: Option<i64>, detail: impl Into<String>) -> ApiError {
     }
 }
 
-fn business_bind_err(env: &Value) -> ApiError {
+fn truncate_200(s: &str) -> String {
+    s.chars().take(200).collect()
+}
+
+fn business_bind_err_from_env(env: &Value) -> ApiError {
     let code = env.get("code").and_then(|c| c.as_i64());
-    let msg = env.get("msg").and_then(|m| m.as_str()).unwrap_or("business_bind 返回业务错误");
+    let msg = truncate_200(env.get("msg").and_then(|m| m.as_str()).unwrap_or("business_bind 返回业务错误"));
     ApiError {
         kind: ErrorKind::Business,
         code,
         message: format!("business_bind 拉取失败（拒绝丢弃原话题绑定）: {msg}"),
+        verify_type: None,
+        verify_uuid: None,
+    }
+}
+
+fn wrap_bind_business_err(e: &ApiError) -> ApiError {
+    ApiError {
+        kind: ErrorKind::Business,
+        code: e.code,
+        message: format!("business_bind 拉取失败（拒绝丢弃原话题绑定）: {}", truncate_200(&e.message)),
         verify_type: None,
         verify_uuid: None,
     }
@@ -132,19 +146,10 @@ pub async fn fetch_editable_note(session: &mut Session, note_id: &str) -> Result
     if envelope_failed(&detail) {
         let code = detail.get("code").and_then(|c| c.as_i64());
         let msg = detail.get("msg").and_then(|m| m.as_str()).unwrap_or("detail 返回业务失败");
-        return Err(business_err(code, msg.to_string()));
+        return Err(business_err(code, truncate_200(msg)));
     }
 
-    // 测试友好间隔：默认固定 1.5s；XHS_EDIT_STEP_DELAY_MS 仅供本地测试覆盖毫秒数（设 0 跳过等待）。
-    let delay_ms = std::env::var("XHS_EDIT_STEP_DELAY_MS")
-        .ok()
-        .and_then(|s| s.trim().parse::<u64>().ok())
-        .unwrap_or(1500);
-    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-
-    let bind_env = get_creator_api_typed(session, &format!("{BUSINESS_BIND_API}?note_id={note_id}")).await?;
-
-    // detail 归属硬校验（在返回 bind 错误前先做 detail 检查也可，但 bind 明确报错同样不能静默丢）
+    // 归属硬校验前置：非本人笔记在 sleep 与第二次 GET 之前立即拒绝。
     let data = detail
         .get("data")
         .filter(|d| !d.is_null() && d.is_object())
@@ -159,8 +164,21 @@ pub async fn fetch_editable_note(session: &mut Session, note_id: &str) -> Result
         ));
     }
 
+    // 测试友好间隔：默认固定 1.5s；XHS_EDIT_STEP_DELAY_MS 仅供本地测试覆盖毫秒数（设 0 跳过等待）。
+    let delay_ms = std::env::var("XHS_EDIT_STEP_DELAY_MS")
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .unwrap_or(1500);
+    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+
+    let bind_env = match get_creator_api_typed(session, &format!("{BUSINESS_BIND_API}?note_id={note_id}")).await {
+        Ok(v) => v,
+        Err(ref e) if exit_code_of(e) == 5 || exit_code_of(e) == 3 => return Err(e.clone()),
+        Err(e) => return Err(wrap_bind_business_err(&e)),
+    };
+
     if envelope_failed(&bind_env) {
-        return Err(business_bind_err(&bind_env));
+        return Err(business_bind_err_from_env(&bind_env));
     }
     let bind_data = match bind_env.get("data") {
         None | Some(Value::Null) => json!([]),
@@ -169,24 +187,37 @@ pub async fn fetch_editable_note(session: &mut Session, note_id: &str) -> Result
     Ok((data, bind_data))
 }
 
-fn map_fallback_images(original: &Value) -> Vec<Value> {
-    let src = original.get("images_list")
-        .or_else(|| original.get("images"))
-        .or_else(|| original.pointer("/common/images_list"))
-        .or_else(|| original.pointer("/common/images"))
-        .and_then(|v| v.as_array());
-    let Some(arr) = src else { return Vec::new(); };
-    arr.iter().map(|item| {
-        let fid = item.get("file_id")
-            .or_else(|| item.get("fileid"))
-            .cloned()
-            .unwrap_or(Value::String(String::new()));
-        json!({
-            "file_id": fid,
-            "width": item.get("width").cloned().unwrap_or(json!(0)),
-            "height": item.get("height").cloned().unwrap_or(json!(0)),
-        })
-    }).collect()
+fn normalize_image_item(item: &Value) -> Option<Value> {
+    let obj = item.as_object()?;
+    let fid = non_empty_trimmed(obj.get("file_id")).or_else(|| non_empty_trimmed(obj.get("fileid")))?;
+    let mut out = obj.clone();
+    out.remove("fileid");
+    out.insert("file_id".to_string(), json!(fid));
+    Some(Value::Object(out))
+}
+
+fn normalize_image_array(arr: &[Value]) -> Vec<Value> {
+    arr.iter().filter_map(normalize_image_item).collect()
+}
+
+fn extract_original_images(original: &Value) -> Vec<Value> {
+    let candidates = [
+        original.get("image_info"),
+        original.pointer("/common/image_info"),
+        original.get("images_list"),
+        original.get("images"),
+        original.pointer("/common/images_list"),
+        original.pointer("/common/images"),
+    ];
+    for cand in candidates.into_iter().flatten() {
+        if let Some(arr) = cand.as_array() {
+            return normalize_image_array(arr);
+        }
+        if let Some(inner) = cand.get("images").and_then(|v| v.as_array()) {
+            return normalize_image_array(inner);
+        }
+    }
+    Vec::new()
 }
 
 fn build_image_info(original: &Value, opts: &EditOptions, uploaded_images: Option<&[Value]>) -> Result<Value, String> {
@@ -205,15 +236,11 @@ fn build_image_info(original: &Value, opts: &EditOptions, uploaded_images: Optio
         }).collect();
         return Ok(Value::Array(placeholders));
     }
-    let preserved = match original.get("image_info") {
-        Some(v) if v.is_array() => v.clone(),
-        Some(v) if v.get("images").and_then(|i| i.as_array()).is_some() => v.get("images").unwrap().clone(),
-        _ => Value::Array(map_fallback_images(original)),
-    };
-    if preserved.as_array().map(|a| a.is_empty()).unwrap_or(true) {
-        return Err("image_info 为空，图文笔记必须至少包含一张图片".to_string());
+    let arr = extract_original_images(original);
+    if arr.is_empty() {
+        return Err("image_info 为空，图文笔记必须至少包含一张带 file_id 的图片".to_string());
     }
-    Ok(preserved)
+    Ok(Value::Array(arr))
 }
 
 fn append_topic_tags(desc: &str, resolved: &[(String, String)], opts_topics: &[String]) -> String {
@@ -221,7 +248,6 @@ fn append_topic_tags(desc: &str, resolved: &[(String, String)], opts_topics: &[S
     let pairs: Vec<(&str, &str)> = if !resolved.is_empty() {
         resolved.iter().map(|(id, name)| (id.as_str(), name.as_str())).collect()
     } else {
-        // 编排层尚未解析 topic_id 时的兜底：按无 id 格式输出。
         opts_topics.iter().map(|name| ("", name.as_str())).collect()
     };
     for (tag_id, tag_name) in pairs {
@@ -247,26 +273,21 @@ fn append_topic_tags(desc: &str, resolved: &[(String, String)], opts_topics: &[S
 }
 
 fn merge_business_binds(binds: &Value, resolved: &[(String, String)], opts_topics: &[String]) -> String {
-    let arr_opt: Option<Vec<Value>> = if let Some(a) = binds.as_array() {
-        Some(a.clone())
+    let mut arr: Vec<Value> = if let Some(a) = binds.as_array() {
+        a.clone()
     } else if let Some(a) = binds.get("binds").and_then(|v| v.as_array()) {
-        Some(a.clone())
+        a.clone()
     } else if let Some(a) = binds.get("list").and_then(|v| v.as_array()) {
-        Some(a.clone())
-    } else if binds.is_null() {
-        Some(Vec::new())
+        a.clone()
     } else {
-        None
-    };
-    let Some(mut arr) = arr_opt else {
-        return binds.to_string();
-    };
-    let pairs: Vec<(&str, &str)> = if !resolved.is_empty() {
-        resolved.iter().map(|(id, name)| (id.as_str(), name.as_str())).collect()
-    } else {
-        opts_topics.iter().map(|name| ("", name.as_str())).collect()
+        Vec::new()
     };
     if !opts_topics.is_empty() {
+        let pairs: Vec<(&str, &str)> = if !resolved.is_empty() {
+            resolved.iter().map(|(id, name)| (id.as_str(), name.as_str())).collect()
+        } else {
+            opts_topics.iter().map(|name| ("", name.as_str())).collect()
+        };
         for (id, name) in pairs {
             if name.is_empty() { continue; }
             let exists = arr.iter().any(|item| {
@@ -275,11 +296,42 @@ fn merge_business_binds(binds: &Value, resolved: &[(String, String)], opts_topic
                 id_match || name_match
             });
             if !exists {
-                arr.push(json!({"id": id, "name": name, "type": "topic"}));
+                let mut obj = Map::new();
+                if !id.is_empty() {
+                    obj.insert("id".to_string(), json!(id));
+                }
+                obj.insert("name".to_string(), json!(name));
+                obj.insert("type".to_string(), json!("topic"));
+                arr.push(Value::Object(obj));
             }
         }
     }
     serde_json::to_string(&arr).unwrap_or_else(|_| "[]".to_string())
+}
+
+fn build_privacy_info(original: &Value, common_src: Option<&Map<String, Value>>, opts_privacy: Option<u8>) -> Value {
+    let obj_from = |v: &Value| v.as_object().cloned();
+    let base = common_src.and_then(|c| c.get("privacy_info")).and_then(obj_from)
+        .or_else(|| original.get("privacy_info").and_then(obj_from))
+        .or_else(|| common_src.and_then(|c| c.get("privacy")).and_then(obj_from))
+        .or_else(|| original.get("privacy").and_then(obj_from));
+    if let Some(mut obj) = base {
+        if let Some(t) = opts_privacy {
+            obj.insert("op_type".to_string(), json!(1));
+            obj.insert("type".to_string(), json!(t));
+        }
+        return Value::Object(obj);
+    }
+    let numeric = common_src.and_then(|c| c.get("privacy")).and_then(|v| v.as_u64())
+        .or_else(|| original.get("privacy").and_then(|v| v.as_u64()));
+    if let Some(n) = numeric {
+        let t = opts_privacy.unwrap_or(n as u8);
+        return json!({"type": t, "op_type": 1});
+    }
+    if let Some(t) = opts_privacy {
+        return json!({"type": t, "op_type": 1});
+    }
+    json!({"type": 0, "op_type": 1})
 }
 
 pub fn merge_edit_payload(
@@ -290,14 +342,14 @@ pub fn merge_edit_payload(
     resolved_topic_tags: &[(String, String)],
     uploaded_images: Option<&[Value]>,
 ) -> Result<Value, String> {
-    // 归属 ID 防御：原稿里能提取到非空 ID 时必须与目标一致。
     if let Some(orig_id) = extract_original_id(original) {
         if orig_id != target_note_id {
             return Err(format!("原稿归属 ID ({orig_id}) 与目标 note_id ({target_note_id}) 不一致"));
         }
     }
 
-    let common_src = original.get("common").filter(|c| c.is_object());
+    let common_src = original.get("common").and_then(|c| c.as_object());
+    let is_flat = common_src.is_none();
     let pick_str = |key: &str| -> Option<String> {
         common_src.and_then(|c| c.get(key)).and_then(|v| v.as_str()).map(str::to_string)
             .or_else(|| original.get(key).and_then(|v| v.as_str()).map(str::to_string))
@@ -315,38 +367,55 @@ pub fn merge_edit_payload(
     if !opts.topics.is_empty() {
         desc = append_topic_tags(&desc, resolved_topic_tags, &opts.topics);
     }
-    check_text(&desc)?;
+    if opts.text.is_none() && opts.topics.is_empty() {
+        if desc.chars().count() > 1000 {
+            return Err(format!("正文不能超过 1000 个字（当前 {} 字）", desc.chars().count()));
+        }
+    } else {
+        check_text(&desc)?;
+    }
 
     let image_info = build_image_info(original, opts, uploaded_images)?;
 
-    let mut common: Map<String, Value> = common_src
-        .and_then(|c| c.as_object())
-        .cloned()
-        .unwrap_or_default();
+    let mut common: Map<String, Value> = Map::new();
+    if is_flat {
+        const SKIP_FLAT: &[&str] = &[
+            "note_id", "id", "type", "title", "desc", "privacy", "privacy_info",
+            "business_binds", "image_info", "images", "images_list", "location", "at_user",
+            "common", "url", "xsec_token", "xsec_source", "time", "last_update_time",
+        ];
+        if let Some(obj) = original.as_object() {
+            for (k, v) in obj {
+                if !SKIP_FLAT.contains(&k.as_str()) {
+                    common.insert(k.clone(), v.clone());
+                }
+            }
+        }
+    }
+    if let Some(cs) = common_src {
+        common.extend(cs.iter().map(|(k, v)| (k.clone(), v.clone())));
+    }
+
     common.insert("note_id".to_string(), json!(target_note_id));
     common.insert("type".to_string(), json!(pick_str("type").unwrap_or_else(|| "normal".to_string())));
     common.insert("title".to_string(), json!(title));
     common.insert("desc".to_string(), json!(desc));
-
-    // privacy_info：保留原字段，仅在显式指定时覆盖 op_type/type。
-    let privacy_base = common.get("privacy_info").filter(|p| p.is_object()).cloned()
-        .or_else(|| original.get("privacy_info").filter(|p| p.is_object()).cloned())
-        .or_else(|| common.get("privacy").filter(|p| p.is_object()).cloned())
-        .or_else(|| original.get("privacy").filter(|p| p.is_object()).cloned())
-        .unwrap_or_else(|| json!({"type": 0, "op_type": 1}));
-    let mut privacy_obj = privacy_base.as_object().cloned().unwrap_or_default();
-    if let Some(t) = opts.privacy {
-        privacy_obj.insert("op_type".to_string(), json!(1));
-        privacy_obj.insert("type".to_string(), json!(t));
-    }
-    common.insert("privacy_info".to_string(), Value::Object(privacy_obj));
+    common.insert("privacy_info".to_string(), build_privacy_info(original, common_src, opts.privacy));
+    common.remove("privacy");
 
     let business_binds_str = merge_business_binds(binds, resolved_topic_tags, &opts.topics);
     common.insert("business_binds".to_string(), json!(business_binds_str));
 
-    let mut out: Map<String, Value> = original.as_object().cloned().unwrap_or_default();
+    let mut out: Map<String, Value> = Map::new();
     out.insert("common".to_string(), Value::Object(common));
     out.insert("image_info".to_string(), image_info);
     out.insert("business_binds".to_string(), json!(business_binds_str));
+    if let Some(obj) = original.as_object() {
+        for key in ["location", "at_user"] {
+            if let Some(v) = obj.get(key) {
+                out.insert(key.to_string(), v.clone());
+            }
+        }
+    }
     Ok(Value::Object(out))
 }
