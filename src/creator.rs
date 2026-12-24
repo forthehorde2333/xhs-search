@@ -377,7 +377,7 @@ pub fn risk_warning(text: &str) -> Option<String> {
     None
 }
 
-fn with_creator_origin(headers: Vec<(String, String)>) -> Vec<(String, String)> {
+pub fn with_creator_origin(headers: Vec<(String, String)>) -> Vec<(String, String)> {
     headers
         .into_iter()
         .map(|(k, v)| match k.as_str() {

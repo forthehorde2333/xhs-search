@@ -254,6 +254,91 @@ pub async fn post_api_typed(
     crate::error::classify_response(raw.status, &raw.body, &raw.headers)
 }
 
+/// creator 接口目标 URL：capa 路径默认走 creator.xiaohongshu.com；设了 override 则交给 full_url 重定向。
+fn creator_request_url(api: &str) -> String {
+    let has_override = std::env::var("XHS_EDITH_BASE_URL_OVERRIDE")
+        .ok()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    if api.starts_with("/web_api/sns/capa/") && !has_override {
+        format!("https://creator.xiaohongshu.com{api}")
+    } else {
+        full_url(api)
+    }
+}
+
+async fn send_creator_typed(
+    session: &mut Session,
+    api: &str,
+    method: &str,
+    data_json: &str,
+    is_put: bool,
+) -> Result<serde_json::Value, crate::error::ApiError> {
+    use crate::creator::with_creator_origin;
+    use crate::error::{ApiError, ErrorKind};
+
+    let body_arg = if method.eq_ignore_ascii_case("GET") { "" } else { data_json };
+    let (headers_raw, _) = signed_request_params(session, api, body_arg, method, &SignOverrides::default())
+        .map_err(|e| ApiError {
+            kind: ErrorKind::Business,
+            code: None,
+            message: format!("签名失败: {e}"),
+            verify_type: None,
+            verify_uuid: None,
+        })?;
+    let headers = with_creator_origin(headers_raw);
+    let url = creator_request_url(api);
+    let body_opt = if method.eq_ignore_ascii_case("GET") { None } else { Some(data_json) };
+    let raw = send_request(&session.client, method, &url, &headers, body_opt, Some(Duration::from_secs(30)))
+        .await
+        .map_err(|e| {
+            let prefix = if is_put { "UNCERTAIN_PUT: " } else { "" };
+            ApiError {
+                kind: ErrorKind::Business,
+                code: None,
+                message: format!("{prefix}{method} 网络请求失败（结果不确定，绝不重试）: {e}"),
+                verify_type: None,
+                verify_uuid: None,
+            }
+        })?;
+    merge_response_cookies(session, &raw.set_cookies, &host_of(&url));
+    let result = crate::error::classify_response(raw.status, &raw.body, &raw.headers);
+    if is_put && (200..300).contains(&raw.status) {
+        if let Err(err) = &result {
+            if err.kind == ErrorKind::Business
+                && !err.message.starts_with("UNCERTAIN_PUT: ")
+                && serde_json::from_str::<serde_json::Value>(&raw.body).is_err()
+            {
+                return Err(ApiError {
+                    kind: err.kind,
+                    code: err.code,
+                    message: format!("UNCERTAIN_PUT: {}", err.message),
+                    verify_type: err.verify_type.clone(),
+                    verify_uuid: err.verify_uuid.clone(),
+                });
+            }
+        }
+    }
+    result
+}
+
+/// 带 creator Origin/Referer 的只读 GET，返回完整 envelope Value，单次请求不重试。
+pub async fn get_creator_api_typed(
+    session: &mut Session,
+    api: &str,
+) -> Result<serde_json::Value, crate::error::ApiError> {
+    send_creator_typed(session, api, "GET", "", false).await
+}
+
+/// 带 creator Origin/Referer 的 PUT 更新，单次请求绝不重试；合并 Set-Cookie；分类错误。
+pub async fn put_api_typed(
+    session: &mut Session,
+    api: &str,
+    data_json: &str,
+) -> Result<serde_json::Value, crate::error::ApiError> {
+    send_creator_typed(session, api, "PUT", data_json, true).await
+}
+
 /// 发送带类型的 GET 请求（只读探针或会话引导检查用，单次不重试）。
 pub async fn get_api_typed(
     session: &mut Session,
