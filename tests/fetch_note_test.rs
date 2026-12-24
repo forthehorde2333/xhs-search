@@ -44,6 +44,17 @@ impl Drop for MockServer {
 }
 
 fn spawn_routed_mock() -> MockServer {
+    spawn_mock_with_feed("200 OK", "", "__DEFAULT_NOTE__")
+}
+
+fn spawn_mock_with_feed(
+    feed_status: &str,
+    feed_extra_headers: &str,
+    feed_body: &str,
+) -> MockServer {
+    let feed_status = feed_status.to_string();
+    let feed_extra_headers = feed_extra_headers.to_string();
+    let feed_body = feed_body.to_string();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let addr = listener.local_addr().unwrap();
@@ -93,7 +104,7 @@ fn spawn_routed_mock() -> MockServer {
                     r2.lock().unwrap().push((method.clone(), format!("{path} BODY={body_str}")));
                     let body = if path.starts_with("/api/sns/web/v2/user/me") {
                         serde_json::json!({"success": true, "data": {"user_id": "mock-user-1"}})
-                    } else if path.starts_with("/api/sns/web/v1/feed") {
+                    } else if path.starts_with("/api/sns/web/v1/feed") && feed_body == "__DEFAULT_NOTE__" {
                         serde_json::json!({
                             "success": true,
                             "data": {"items": [{
@@ -131,9 +142,19 @@ fn spawn_routed_mock() -> MockServer {
                     } else {
                         serde_json::json!({"success": true, "data": {}})
                     };
-                    let b = body.to_string();
+                    let is_custom_feed = path.starts_with("/api/sns/web/v1/feed") && feed_body != "__DEFAULT_NOTE__";
+                    let (status_line, extra_block, b) = if is_custom_feed {
+                        let extra = if feed_extra_headers.is_empty() {
+                            String::new()
+                        } else {
+                            format!("{}\r\n", feed_extra_headers)
+                        };
+                        (feed_status.as_str(), extra, feed_body.clone())
+                    } else {
+                        ("200 OK", String::new(), body.to_string())
+                    };
                     let resp = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n{extra_block}\r\n{}",
                         b.len(),
                         b
                     );
@@ -240,6 +261,92 @@ fn fetch_note_invalid_target_or_multi_token_exits_2_without_network() {
     assert_eq!(out3.status.code(), Some(2), "--note 缺值应退出码 2");
     std::thread::sleep(Duration::from_millis(150));
     assert_eq!(mock.conns.load(Ordering::SeqCst), 0);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+
+fn count_feed_posts(mock: &MockServer) -> usize {
+    mock.requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(m, p)| m == "POST" && p.starts_with("/api/sns/web/v1/feed"))
+        .count()
+}
+
+#[test]
+fn fetch_note_http_461_exits_5_with_verify_info_and_single_feed_request() {
+    let home = tmp_home("risk-461");
+    write_valid_cookies(&home);
+    let mock = spawn_mock_with_feed(
+        "461 Unauthorized",
+        "verifytype: 60\r\nverifyuuid: test-uuid-123",
+        "{\"success\":false,\"code\":300012,\"msg\":\"risk\"}",
+    );
+    let out_dir = home.join("out-461");
+    let out = run_fetch(
+        &home,
+        &[
+            "--note",
+            "https://www.xiaohongshu.com/explore/68abc123?xsec_token=ABxyz",
+            "--comments",
+            "--out",
+            out_dir.to_str().unwrap(),
+        ],
+        Some(&mock.base_url),
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert_eq!(out.status.code(), Some(5), "stderr={stderr}");
+    assert!(stderr.contains("60") || stderr.contains("test-uuid-123"), "stderr 应带 verify_type/verify_uuid: {stderr}");
+    assert!(!stderr.contains("mock-a1") && !stderr.contains("mock-ws"), "stderr 不得泄漏 cookie: {stderr}");
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(count_feed_posts(&mock), 1, "风控后不得重发 feed");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn fetch_note_body_300012_exits_5() {
+    let home = tmp_home("risk-300012");
+    write_valid_cookies(&home);
+    let mock = spawn_mock_with_feed("200 OK", "", "{\"success\":false,\"code\":300012,\"msg\":\"risk\"}");
+    let out = run_fetch(
+        &home,
+        &["--note", "https://www.xiaohongshu.com/explore/68abc123?xsec_token=ABxyz"],
+        Some(&mock.base_url),
+    );
+    assert_eq!(out.status.code(), Some(5), "stderr={}", String::from_utf8_lossy(&out.stderr));
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(count_feed_posts(&mock), 1);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn fetch_note_body_minus_100_exits_3() {
+    let home = tmp_home("login-100");
+    write_valid_cookies(&home);
+    let mock = spawn_mock_with_feed("200 OK", "", "{\"success\":false,\"code\":-100,\"msg\":\"login\"}");
+    let out = run_fetch(
+        &home,
+        &["--note", "https://www.xiaohongshu.com/explore/68abc123?xsec_token=ABxyz"],
+        Some(&mock.base_url),
+    );
+    assert_eq!(out.status.code(), Some(3), "stderr={}", String::from_utf8_lossy(&out.stderr));
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(count_feed_posts(&mock), 1);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn fetch_note_multi_first_note_risk_stops_before_second_note() {
+    let home = tmp_home("risk-multi");
+    write_valid_cookies(&home);
+    let mock = spawn_mock_with_feed("461 Precondition Required", "", "{\"success\":false}");
+    let u1 = "https://www.xiaohongshu.com/explore/68abc123?xsec_token=T1";
+    let u2 = "https://www.xiaohongshu.com/explore/68abc124?xsec_token=T2";
+    let out = run_fetch(&home, &["--note", u1, "--note", u2], Some(&mock.base_url));
+    assert_eq!(out.status.code(), Some(5), "stderr={}", String::from_utf8_lossy(&out.stderr));
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(count_feed_posts(&mock), 1, "第 1 篇风控后第 2 篇绝不请求");
     let _ = std::fs::remove_dir_all(&home);
 }
 

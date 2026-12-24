@@ -162,8 +162,11 @@ async fn expand_sub_comments(
     Ok(())
 }
 
-/// 只取第一页一级评论（cursor=""，请求 1 次，不翻页也不挖楼中楼），按 likes 降序。
-pub async fn get_comments_first_page(s: &mut Session, url: &str) -> Result<Vec<Comment>, String> {
+/// 只取第一页一级评论（typed 版：保留风控/登录失效错误类型，请求 1 次）。
+pub async fn get_comments_first_page_typed(
+    s: &mut Session,
+    url: &str,
+) -> Result<Vec<Comment>, crate::error::ApiError> {
     let parsed = super::parse_note_url(url);
     let query = urlencode(&[
         ("note_id", parsed.note_id.as_str()),
@@ -173,10 +176,7 @@ pub async fn get_comments_first_page(s: &mut Session, url: &str) -> Result<Vec<C
         ("xsec_token", parsed.xsec_token.as_str()),
     ]);
     let api = format!("{COMMENT_PAGE_API}?{query}");
-    let v = get_json_async(s, &api).await?;
-    if v.get("success").and_then(|x| x.as_bool()) == Some(false) {
-        return Err(err_msg(&v, "comments 失败"));
-    }
+    let v = crate::http::get_api_typed(s, &api).await?;
     let rows = v
         .get("data")
         .and_then(|d| d.get("comments"))
@@ -184,6 +184,13 @@ pub async fn get_comments_first_page(s: &mut Session, url: &str) -> Result<Vec<C
         .map(|a| a.as_slice())
         .unwrap_or(&[]);
     Ok(map_comment_rows(rows))
+}
+
+/// 只取第一页一级评论（cursor=""，请求 1 次，不翻页也不挖楼中楼），按 likes 降序。
+pub async fn get_comments_first_page(s: &mut Session, url: &str) -> Result<Vec<Comment>, String> {
+    get_comments_first_page_typed(s, url)
+        .await
+        .map_err(|e| e.message)
 }
 
 /// 取一条笔记的全部评论（含楼中楼），按 likes 降序。

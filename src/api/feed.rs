@@ -161,6 +161,21 @@ fn feed_body(note_id: &str, xsec_source: &str, xsec_token: &str) -> String {
     serde_json::to_string(&m).expect("feed body serialize")
 }
 
+/// 取笔记详情（保留风控/登录失效错误类型）。
+pub async fn get_note_typed(s: &mut Session, url: &str) -> Result<Note, crate::error::ApiError> {
+    use crate::error::{ApiError, ErrorKind};
+    let parsed = parse_note_url(url);
+    let body = feed_body(&parsed.note_id, &parsed.xsec_source, &parsed.xsec_token);
+    let v = crate::http::post_api_typed(s, FEED_API, &body).await?;
+    map_note(&v).ok_or_else(|| ApiError {
+        kind: ErrorKind::Business,
+        code: v.get("code").and_then(|c| c.as_i64()),
+        message: err_msg(&v, "detail: 空 note_card"),
+        verify_type: None,
+        verify_uuid: None,
+    })
+}
+
 /// 取笔记详情。
 pub async fn get_note(s: &mut Session, url: &str) -> Result<Note, String> {
     let parsed = parse_note_url(url);

@@ -74,3 +74,30 @@ fn empty_share_token_not_overwritten() {
     assert_eq!(load_index(&home).len(), 1);
     let _ = std::fs::remove_dir_all(&home);
 }
+#[test]
+fn concurrent_save_search_tokens_produces_valid_complete_json() {
+    let home = std::sync::Arc::new(tmp_home("concurrent"));
+    let handles: Vec<_> = (0..4)
+        .map(|t| {
+            let h = home.clone();
+            std::thread::spawn(move || {
+                let rows: Vec<SearchRow> = (0..20)
+                    .map(|i| row(&format!("t{t}-id{i}"), &format!("tok-{t}-{i}")))
+                    .collect();
+                save_search_tokens(&h, &rows).expect("并发保存索引应成功");
+            })
+        })
+        .collect();
+    for h in handles {
+        h.join().unwrap();
+    }
+    let map = load_index(&home);
+    assert!(map.len() >= 20, "并发写后至少应保留 20 条，实际 {}", map.len());
+    assert_eq!(map.len(), 80, "跨线程互斥读-改-写不应丢条目");
+    let raw = std::fs::read_to_string(home.join("bin").join("xsec_index.json")).unwrap();
+    let _: serde_json::Value = serde_json::from_str(&raw).expect("索引文件必须是合法 JSON");
+    // 正常释放锁后不应残留锁文件
+    assert!(!home.join("bin").join("xsec_index.lock").exists(), "锁文件 Drop 时应清理");
+    let _ = std::fs::remove_dir_all(&*home);
+}
+

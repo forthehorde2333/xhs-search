@@ -7,8 +7,8 @@ use chrono::Local;
 use serde::Serialize;
 
 use crate::api::{
-    Comment, Note, SearchRow, SubComment, get_comments, get_comments_first_page, get_note,
-    parse_note_url, search_notes,
+    Comment, Note, SearchRow, SubComment, get_comments, get_comments_first_page_typed, get_note,
+    get_note_typed, parse_note_url, search_notes,
 };
 use crate::config::{read_cookies, resolve_home, resolve_paths};
 use crate::output::{note_to_markdown, now_stamp, parse_picks, row_line, safe_name, url_of};
@@ -404,9 +404,10 @@ pub async fn cmd_fetch_note(env: Option<&str>, opts: FetchNoteOptions) -> i32 {
             return 1;
         }
     };
-    if let Err(e) = bootstrap(&mut session).await {
-        eprintln!("{e}");
-        return 1;
+    if let Err(e) = crate::session::bootstrap_typed(&mut session).await {
+        let code = crate::error::exit_code_of(&e);
+        eprintln!("{}", format_api_error_brief(&e));
+        return code;
     }
 
     let img_client = if opts.images {
@@ -441,10 +442,12 @@ pub async fn cmd_fetch_note(env: Option<&str>, opts: FetchNoteOptions) -> i32 {
                 }
             }
             None => {
-                let folder = session
-                    .home
-                    .root
-                    .join(format!("note-{note_id}-{}", now_stamp(Local::now())));
+                let base_name = if multi {
+                    format!("note-multi-{}", now_stamp(Local::now()))
+                } else {
+                    format!("note-{note_id}-{}", now_stamp(Local::now()))
+                };
+                let folder = session.home.root.join(base_name);
                 if multi {
                     folder.join(note_id)
                 } else {
@@ -452,20 +455,40 @@ pub async fn cmd_fetch_note(env: Option<&str>, opts: FetchNoteOptions) -> i32 {
                 }
             }
         };
-        let result: Result<(), String> = async {
-            std::fs::create_dir_all(&dir).map_err(|e| format!("创建目录失败 {}: {e}", dir.display()))?;
-            let note = get_note(&mut session, &url).await?;
-            let comments = if opts.comments {
-                match get_comments_first_page(&mut session, &url).await {
-                    Ok(c) => c,
-                    Err(e) => {
-                        eprintln!("[warn] 拉取第一页评论失败（{note_id}）: {e}");
-                        Vec::new()
-                    }
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            fail_count += 1;
+            eprintln!("创建目录失败 {}: {e}", dir.display());
+            continue;
+        }
+        let note = match get_note_typed(&mut session, &url).await {
+            Ok(n) => n,
+            Err(e) => {
+                let code = crate::error::exit_code_of(&e);
+                eprintln!("  [{note_id}] {}", format_api_error_brief(&e));
+                if code == 5 || code == 3 {
+                    return code;
                 }
-            } else {
-                Vec::new()
-            };
+                fail_count += 1;
+                continue;
+            }
+        };
+        let comments = if opts.comments {
+            match get_comments_first_page_typed(&mut session, &url).await {
+                Ok(c) => c,
+                Err(e) => {
+                    let code = crate::error::exit_code_of(&e);
+                    if code == 5 || code == 3 {
+                        eprintln!("  [{note_id}] {}", format_api_error_brief(&e));
+                        return code;
+                    }
+                    eprintln!("[warn] 拉取第一页评论失败（{note_id}）: {}", e.message);
+                    Vec::new()
+                }
+            }
+        } else {
+            Vec::new()
+        };
+        let write_result: Result<Vec<(String, u64)>, String> = async {
             let big = match (&img_client, note.images.is_empty()) {
                 (Some(client), false) => {
                     let img_dir = dir.join("images");
@@ -486,37 +509,48 @@ pub async fn cmd_fetch_note(env: Option<&str>, opts: FetchNoteOptions) -> i32 {
             let md_path = dir.join("笔记.md");
             std::fs::write(&md_path, md)
                 .map_err(|e| format!("写 {} 失败: {e}", md_path.display()))?;
-            if let Err(e) =
-                crate::token_index::save_single_token(&session.home.root, note_id, token)
-            {
-                eprintln!("[warn] 更新 xsec_token 索引失败: {e}");
-            }
-            let title = if note.title.is_empty() { "(无标题)" } else { &note.title };
-            println!(
-                "  [{}/{}] {} | 赞 {} | 评论 {} 条（落盘 {} 条） | 大图 {} 张",
-                ok_count + 1,
-                total,
-                title.chars().take(28).collect::<String>(),
-                note.liked,
-                note.comments,
-                comments.len(),
-                big.len()
-            );
-            println!("[dir] {}", dir.display());
-            println!("[md] {}", md_path.display());
-            Ok(())
+            Ok(big)
         }
         .await;
-        match result {
-            Ok(()) => ok_count += 1,
+        match write_result {
+            Ok(big) => {
+                if let Err(e) = crate::token_index::save_single_token(&session.home.root, note_id, token) {
+                    eprintln!("[warn] 更新 xsec_token 索引失败: {e}");
+                }
+                let title = if note.title.is_empty() { "(无标题)" } else { &note.title };
+                println!(
+                    "  [{}/{}] {} | 赞 {} | 评论 {} 条（落盘 {} 条） | 大图 {} 张",
+                    ok_count + 1,
+                    total,
+                    title.chars().take(28).collect::<String>(),
+                    note.liked,
+                    note.comments,
+                    comments.len(),
+                    big.len()
+                );
+                println!("[dir] {}", dir.display());
+                println!("[md] {}", dir.join("笔记.md").display());
+                ok_count += 1;
+            }
             Err(e) => {
                 fail_count += 1;
-                eprintln!("  [{note_id}] 读取失败: {e}");
+                eprintln!("  [{note_id}] 落盘失败: {e}");
             }
         }
     }
     println!("[fetch --note 完成] 成功 {ok_count}/{total}，失败 {fail_count}");
     if fail_count == total { 1 } else { 0 }
+}
+
+fn format_api_error_brief(e: &crate::error::ApiError) -> String {
+    let mut s = e.message.clone();
+    if let Some(vt) = &e.verify_type {
+        s.push_str(&format!(" verify_type={vt}"));
+    }
+    if let Some(vu) = &e.verify_uuid {
+        s.push_str(&format!(" verify_uuid={vu}"));
+    }
+    s
 }
 
 fn lookup_cached_token(home_root: &Path, note_id: &str) -> Option<String> {
