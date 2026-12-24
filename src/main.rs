@@ -39,6 +39,14 @@ async fn main() {
             },
         )
         .await
+    } else if argv.first().map(|s| s.as_str()) == Some("mcp") {
+        match parse_mcp_max_requests(&argv) {
+            Ok(n) => xhs_cli::mcp::cmd_mcp(env.as_deref(), n).await,
+            Err(msg) => {
+                eprintln!("{msg}");
+                2
+            }
+        }
     } else if argv.first().map(|s| s.as_str()) == Some("check") {
         cmd_check(env.as_deref())
     } else if argv.first().map(|s| s.as_str()) == Some("login") {
@@ -65,9 +73,31 @@ async fn main() {
         println!("  xhs-cli.exe like-comment <note_id> <comment_id> [--undo] [--yes] [--json]");
         println!("  xhs-cli.exe check | --selftest");
         println!("  xhs-cli.exe doctor [--check-network] [--json]");
+        println!("  xhs-cli.exe mcp [--max-requests 100]");
         0
     };
     std::process::exit(code);
+}
+
+fn parse_mcp_max_requests(argv: &[String]) -> Result<usize, String> {
+    let mut max = xhs_cli::mcp::DEFAULT_MAX_REQUESTS;
+    let mut i = 1;
+    while i < argv.len() {
+        if argv[i] == "--max-requests" {
+            let raw = argv.get(i + 1).ok_or_else(|| "参数 --max-requests 缺少数值".to_string())?;
+            let parsed = raw.parse::<usize>().map_err(|_| format!("参数 --max-requests 必须是非负整数，收到: {raw}"))?;
+            if parsed > xhs_cli::mcp::HARD_MAX_REQUESTS {
+                eprintln!("warn: --max-requests {parsed} 超过硬上限 500，已按 500 封顶");
+                max = xhs_cli::mcp::HARD_MAX_REQUESTS;
+            } else {
+                max = parsed;
+            }
+            i += 2;
+        } else {
+            return Err(format!("未知参数: {}", argv[i]));
+        }
+    }
+    Ok(max)
 }
 
 async fn cmd_fetch_note_args(env: Option<&str>, argv: &[String]) -> i32 {

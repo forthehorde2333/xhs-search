@@ -85,6 +85,45 @@ fn search_body(keyword: &str, page: u32, search_id: &str, session_id: &str) -> S
     serde_json::to_string(&m).expect("search body serialize")
 }
 
+/// 搜索笔记（typed 版）：保留风控/登录失效 ApiError 类型，供 MCP 等需要熔断判定的只读调用使用。
+pub async fn search_notes_typed(
+    s: &mut Session,
+    keyword: &str,
+    count: usize,
+) -> Result<Vec<SearchRow>, crate::error::ApiError> {
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    let search_id = int_to_base36(
+        ((now_ms() as u128) << 64) + (rand::random_range(0..0x7ffffffe_u64) as u128),
+    );
+    let mut out: Vec<SearchRow> = Vec::new();
+    let mut page: u32 = 1;
+    while out.len() < count {
+        let body = search_body(keyword, page, &search_id, &uuid_v4());
+        let v = crate::http::post_api_typed(s, SEARCH_API, &body).await?;
+        let data = v.get("data");
+        let items = data.and_then(|d| d.get("items")).and_then(|i| i.as_array());
+        let Some(items) = items else {
+            break;
+        };
+        if items.is_empty() {
+            break;
+        }
+        out.extend(map_search_items(&v));
+        let has_more = data
+            .and_then(|d| d.get("has_more"))
+            .and_then(|x| x.as_bool())
+            .unwrap_or(false);
+        if !has_more {
+            break;
+        }
+        page += 1;
+    }
+    out.truncate(count);
+    Ok(out)
+}
+
 /// 搜索笔记：翻页累计到 count 条或 has_more=false。
 pub async fn search_notes(
     s: &mut Session,

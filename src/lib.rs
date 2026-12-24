@@ -10,6 +10,7 @@ pub mod headers;
 pub mod http;
 pub mod interact_api;
 pub mod login;
+pub mod mcp;
 pub mod output;
 pub mod profile;
 pub mod risk_verify;

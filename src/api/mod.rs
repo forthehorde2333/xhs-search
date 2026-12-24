@@ -10,7 +10,7 @@ pub use comment::{
     map_comments,
 };
 pub use feed::{Note, NoteRef, get_note, get_note_typed, map_note, parse_note_url};
-pub use search::{SearchRow, map_search_items, search_notes};
+pub use search::{SearchRow, map_search_items, search_notes, search_notes_typed};
 pub use user::user_me;
 
 use serde_json::Value;
