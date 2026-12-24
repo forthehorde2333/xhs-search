@@ -1,0 +1,73 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag name (e.g. v0.2.0)
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install libclang for BoringSSL bindgen
+        shell: pwsh
+        run: |
+          pip install libclang
+          $clangDir = python -c 'import clang, os; print(os.path.join(os.path.dirname(clang.__file__), "native"))'
+          echo "LIBCLANG_PATH=$clangDir" >> $env:GITHUB_ENV
+
+      - name: Run tests
+        run: cargo test --locked
+        timeout-minutes: 30
+
+      - name: Build release binary
+        run: cargo build --release --locked
+        timeout-minutes: 30
+
+      - name: Package zip and checksums
+        shell: pwsh
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          $tag = if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') { $env:INPUT_TAG } else { $env:GITHUB_REF_NAME }
+          if ([string]::IsNullOrWhiteSpace($tag)) { $tag = $env:GITHUB_REF_NAME }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          New-Item -ItemType Directory -Force dist/pkg | Out-Null
+          Copy-Item target/release/xhs-cli.exe dist/pkg/xhs-cli.exe
+          $installLines = @(
+            "xhs-cli Windows 预编译包"
+            "1. 解压后把 xhs-cli.exe 放到任意目录，或将该目录加入 PATH。"
+            "2. 首次使用运行 xhs-cli login send <手机号> 登录（或用 xhs-cli login qr 扫码登录）。"
+            "3. 所有写命令默认只预览（dry-run），确认无误后加 --yes 才会真正发送。"
+            "4. edit 编辑命令若返回 uncertain:true，请先运行 xhs-cli edit-status <笔记ID> 核对，切勿盲目重试。"
+          )
+          Set-Content -Path dist/pkg/安装说明.txt -Value $installNotes -Encoding UTF8
+          $zipName = "xhs-cli-${tag}-windows-x64.zip"
+          $zipPath = "dist/$zipName"
+          Compress-Archive -Path dist/pkg/* -DestinationPath $zipPath -Force
+          $hash = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLower()
+          Set-Content -Path dist/SHA256SUMS.txt -Value "$hash  $zipName" -Encoding ASCII
+          Write-Host "Packaged $zipPath ($hash)"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.zip
+            dist/SHA256SUMS.txt
+          generate_release_notes: true

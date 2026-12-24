@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install libclang for BoringSSL bindgen
+        shell: pwsh
+        run: |
+          pip install libclang
+          $clangDir = python -c 'import clang, os; print(os.path.join(os.path.dirname(clang.__file__), "native"))'
+          echo "LIBCLANG_PATH=$clangDir" >> $env:GITHUB_ENV
+
+      - name: Run tests
+        run: cargo test --locked
+        timeout-minutes: 30
