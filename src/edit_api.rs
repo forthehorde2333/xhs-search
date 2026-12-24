@@ -419,3 +419,367 @@ pub fn merge_edit_payload(
     }
     Ok(Value::Object(out))
 }
+
+
+// ---- Task 6: CLI 编排（cmd_edit / cmd_edit_status） ----
+
+use crate::creator::{risk_warning, search_topic_name, upload_one_image};
+use crate::http::{get_creator_api_typed as http_get_typed, put_api_typed};
+use crate::session::{bootstrap_typed, build_session};
+
+fn step_delay() -> Duration {
+    let ms = std::env::var("XHS_EDIT_STEP_DELAY_MS")
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .unwrap_or_else(|| rand::random_range(1500..=2500u64));
+    Duration::from_millis(ms)
+}
+
+fn edit_out_json(v: &Value) {
+    match serde_json::to_string(v) {
+        Ok(s) => println!("{s}"),
+        Err(e) => println!("{{\"ok\":false,\"action\":\"edit\",\"msg\":\"JSON 序列化失败: {e}\"}}"),
+    }
+}
+
+fn edit_fail(action: &str, note_id: &str, code: i32, msg: impl Into<String>) -> i32 {
+    edit_out_json(&json!({
+        "ok": false,
+        "action": action,
+        "note_id": note_id,
+        "code": code,
+        "msg": msg.into(),
+    }));
+    code
+}
+
+fn edit_api_err(action: &str, note_id: &str, e: &ApiError) -> i32 {
+    let code = exit_code_of(e);
+    let mut v = json!({
+        "ok": false,
+        "action": action,
+        "note_id": note_id,
+        "code": code,
+        "msg": e.message,
+    });
+    if let Some(vt) = &e.verify_type {
+        v["verify_type"] = json!(vt);
+    }
+    if let Some(vu) = &e.verify_uuid {
+        v["verify_uuid"] = json!(vu);
+    }
+    edit_out_json(&v);
+    code
+}
+
+fn orig_str(orig: &Value, key: &str) -> String {
+    orig.pointer(&format!("/common/{key}"))
+        .and_then(|v| v.as_str())
+        .or_else(|| orig.get(key).and_then(|v| v.as_str()))
+        .unwrap_or("")
+        .to_string()
+}
+
+fn orig_privacy(orig: &Value) -> u8 {
+    orig.pointer("/common/privacy_info/type")
+        .or_else(|| orig.pointer("/privacy_info/type"))
+        .and_then(|v| v.as_u64())
+        .map(|n| n as u8)
+        .unwrap_or(0)
+}
+
+fn orig_images(orig: &Value) -> Vec<Value> {
+    for cand in [
+        orig.get("image_info"),
+        orig.pointer("/common/image_info"),
+        orig.get("images_list"),
+        orig.get("images"),
+    ].into_iter().flatten() {
+        if let Some(arr) = cand.as_array() {
+            return arr.clone();
+        }
+        if let Some(arr) = cand.get("images").and_then(|v| v.as_array()) {
+            return arr.clone();
+        }
+    }
+    Vec::new()
+}
+
+fn readback_summary_of(orig: &Value) -> Value {
+    let desc: String = orig_str(orig, "desc").chars().take(80).collect();
+    json!({
+        "title": orig_str(orig, "title"),
+        "desc_excerpt": desc,
+        "image_count": orig_images(orig).len(),
+        "privacy_type": orig_privacy(orig),
+    })
+}
+
+async fn resolve_edit_topics(session: &mut Session, topics: &[String], warnings: &mut Vec<String>) -> Result<Vec<(String, String)>, ApiError> {
+    let mut out = Vec::with_capacity(topics.len());
+    for kw in topics {
+        match search_topic_name(session, kw).await {
+            Ok(Some((id, name))) => {
+                out.push((id, if name.is_empty() { kw.clone() } else { name }));
+            }
+            Ok(None) => {
+                warnings.push(format!("话题「{kw}」未解析到平台话题 ID，降级为普通文本标签 #{kw}#"));
+                out.push((String::new(), kw.clone()));
+            }
+            Err(e) => {
+                let code = exit_code_of(&e);
+                if code == 5 || code == 3 {
+                    return Err(e);
+                }
+                warnings.push(format!("话题「{kw}」解析失败（{}），降级为普通文本标签 #{kw}#", e.message));
+                out.push((String::new(), kw.clone()));
+            }
+        }
+    }
+    Ok(out)
+}
+
+pub async fn cmd_edit(env: Option<&str>, note_arg: &str, opts: EditOptions, yes: bool, json: bool) -> i32 {
+    let _ = json; // 无论是否 --json，统一向 stdout 输出单行 JSON 便于脚本解析
+    let action = "edit";
+    let note_id = match parse_note_id_arg(note_arg) {
+        Ok(id) => id,
+        Err(msg) => return edit_fail(action, note_arg, 2, msg),
+    };
+    if opts.title.is_none() && opts.text.is_none() && opts.topics.is_empty() && opts.images.is_empty() && opts.privacy.is_none() {
+        return edit_fail(action, &note_id, 2, "至少需要传入一个修改项（--title / --text / --topic / --img / --private / --public）");
+    }
+    if let Err(msg) = validate_edit_opts(&opts) {
+        return edit_fail(action, &note_id, 2, msg);
+    }
+
+    let mut session = match build_session(env) {
+        Ok(s) => s,
+        Err(msg) => return edit_fail(action, &note_id, 1, msg),
+    };
+    if let Err(e) = bootstrap_typed(&mut session).await {
+        return edit_api_err(action, &note_id, &e);
+    }
+
+    if !yes {
+        // dry-run：只读原稿，绝不 permit、上传或 PUT
+        let (orig, binds) = match fetch_editable_note(&mut session, &note_id).await {
+            Ok(v) => v,
+            Err(e) => return edit_api_err(action, &note_id, &e),
+        };
+        let mut warnings = Vec::new();
+        let resolved_tags = if opts.topics.is_empty() {
+            Vec::new()
+        } else {
+            match resolve_edit_topics(&mut session, &opts.topics, &mut warnings).await {
+                Ok(t) => t,
+                Err(e) => return edit_api_err(action, &note_id, &e),
+            }
+        };
+        let payload = match merge_edit_payload(&note_id, &orig, &binds, &opts, &resolved_tags, None) {
+            Ok(p) => p,
+            Err(msg) => return edit_fail(action, &note_id, 1, msg),
+        };
+
+        let mut changes: Vec<&str> = Vec::new();
+        if opts.title.is_some() { changes.push("title"); }
+        if opts.text.is_some() { changes.push("desc"); }
+        if !opts.topics.is_empty() { changes.push("topics"); }
+        if !opts.images.is_empty() { changes.push("image_info"); }
+        if opts.privacy.is_some() { changes.push("privacy_type"); }
+
+        let new_desc_for_risk = payload.pointer("/common/desc").and_then(|v| v.as_str()).unwrap_or("");
+        let warn = risk_warning(new_desc_for_risk).or_else(|| risk_warning(&orig_str(&orig, "title")));
+        let before_desc: String = orig_str(&orig, "desc").chars().take(80).collect();
+
+        edit_out_json(&json!({
+            "ok": true,
+            "dry_run": true,
+            "action": "edit",
+            "note_id": note_id,
+            "method": "PUT",
+            "endpoint": UPDATE_API,
+            "changes": changes,
+            "before": {
+                "title": orig_str(&orig, "title"),
+                "desc_excerpt": before_desc,
+                "image_count": orig_images(&orig).len(),
+                "privacy_type": orig_privacy(&orig),
+            },
+            "after_preview": payload,
+            "warning": warn,
+            "warnings": warnings,
+            "msg": "仅拉取了本人原稿用于预览，未上传图片、未修改笔记；确认无误后加 --yes 实发",
+        }));
+        return 0;
+    }
+
+    // --yes 严格顺序
+    // 步 1：bootstrap 已完成（user/me 验登录并拿到 user_id），步间延时
+    tokio::time::sleep(step_delay()).await;
+
+    // 步 2：重新拉最新本人原稿和 binds
+    let (orig, binds) = match fetch_editable_note(&mut session, &note_id).await {
+        Ok(v) => v,
+        Err(e) => return edit_api_err(action, &note_id, &e),
+    };
+    tokio::time::sleep(step_delay()).await;
+
+    // 步 3：话题解析 + 仅当传了 --img 时逐张上传，任一失败立即退出绝不 PUT
+    let mut warnings = Vec::new();
+    let resolved_tags = if opts.topics.is_empty() {
+        Vec::new()
+    } else {
+        match resolve_edit_topics(&mut session, &opts.topics, &mut warnings).await {
+            Ok(t) => t,
+            Err(e) => return edit_api_err(action, &note_id, &e),
+        }
+    };
+    let mut uploaded_images: Vec<Value> = Vec::new();
+    if !opts.images.is_empty() {
+        for (idx, path) in opts.images.iter().enumerate() {
+            if idx > 0 {
+                tokio::time::sleep(step_delay()).await;
+            }
+            match upload_one_image(&mut session, path).await {
+                Ok(u) => {
+                    uploaded_images.push(json!({"file_id": u.file_id, "width": u.width, "height": u.height}));
+                }
+                Err(e) => {
+                    return edit_api_err(action, &note_id, &e);
+                }
+            }
+        }
+    }
+    if !opts.topics.is_empty() || !uploaded_images.is_empty() {
+        tokio::time::sleep(step_delay()).await;
+    }
+
+    // 步 4：本地合并并硬校验，失败绝不 PUT
+    let uploaded_opt = if opts.images.is_empty() { None } else { Some(uploaded_images.as_slice()) };
+    let payload = match merge_edit_payload(&note_id, &orig, &binds, &opts, &resolved_tags, uploaded_opt) {
+        Ok(p) => p,
+        Err(msg) => return edit_fail(action, &note_id, 1, msg),
+    };
+    let title_ok = payload.pointer("/common/title").and_then(|v| v.as_str())
+        .map(|t| { let n = t.trim().chars().count(); n > 0 && n <= 20 })
+        .unwrap_or(false);
+    let desc_ok = payload.pointer("/common/desc").and_then(|v| v.as_str())
+        .map(|d| d.chars().count() <= 1000)
+        .unwrap_or(false);
+    let note_ok = payload.pointer("/common/note_id").and_then(|v| v.as_str()) == Some(note_id.as_str());
+    let imgs_ok = payload.get("image_info").and_then(|v| v.as_array()).map(|a| !a.is_empty()).unwrap_or(false);
+    if !(note_ok && title_ok && desc_ok && imgs_ok) {
+        return edit_fail(action, &note_id, 1, "合并后的编辑 payload 未通过本地硬校验（note_id/title/desc/image_info），拒绝发送 PUT");
+    }
+
+    // 步 5：PUT 恰一次，绝不自动重发
+    let put_body = payload.to_string();
+    let sub_title = payload.pointer("/common/title").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let sub_desc = payload.pointer("/common/desc").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    match put_api_typed(&mut session, UPDATE_API, &put_body).await {
+        Ok(v) => {
+            let success = v.get("success").and_then(|b| b.as_bool()) == Some(true)
+                || v.get("code").and_then(|c| c.as_i64()) == Some(0);
+            if !success {
+                let msg = v.get("msg").and_then(|m| m.as_str()).unwrap_or("平台返回业务失败").to_string();
+                let code = v.get("code").and_then(|c| c.as_i64()).unwrap_or(0);
+                edit_out_json(&json!({
+                    "ok": false,
+                    "action": action,
+                    "note_id": note_id,
+                    "code": code,
+                    "msg": msg,
+                    "result": v,
+                }));
+                return 1;
+            }
+
+            let wait = if std::env::var("XHS_EDIT_STEP_DELAY_MS").is_ok() {
+                step_delay()
+            } else {
+                Duration::from_millis(2000).max(step_delay())
+            };
+            tokio::time::sleep(wait).await;
+            let readback = http_get_typed(&mut session, &format!("{DETAIL_API}?note_id={note_id}&source=web&edit_mode=1")).await;
+            let (verified, summary) = match readback {
+                Ok(rb) => {
+                    let rob = rb.get("data").filter(|d| d.is_object()).unwrap_or(&rb);
+                    let rb_title = orig_str(rob, "title").trim().to_string();
+                    let rb_desc = orig_str(rob, "desc");
+                    let prefix20: String = sub_desc.chars().take(20).collect();
+                    let title_match = rb_title == sub_title;
+                    let desc_match = rb_desc.trim() == sub_desc.trim()
+                        || (!prefix20.is_empty() && rb_desc.contains(&prefix20));
+                    (title_match && desc_match, readback_summary_of(rob))
+                }
+                Err(_) => (false, Value::Null),
+            };
+            let msg = if verified {
+                "笔记已原地更新并回读确认"
+            } else {
+                "平台编辑已提交，可能仍在审核刷新中，请勿重复提交"
+            };
+            let mut out = json!({
+                "ok": true,
+                "action": "edit",
+                "note_id": note_id,
+                "verified": verified,
+                "result": v,
+                "readback_summary": summary,
+                "msg": msg,
+            });
+            if !warnings.is_empty() {
+                out["warnings"] = json!(warnings);
+            }
+            edit_out_json(&out);
+            0
+        }
+        Err(e) => {
+            if e.message.starts_with("UNCERTAIN_PUT:") {
+                edit_out_json(&json!({
+                    "ok": false,
+                    "action": action,
+                    "note_id": note_id,
+                    "uncertain": true,
+                    "msg": "编辑请求已发出但响应不确定，平台可能已生效。请勿直接重跑 edit，请先用只读命令核对：xhs-cli edit-status <note_id>",
+                    "detail": e.message,
+                }));
+                1
+            } else {
+                edit_api_err(action, &note_id, &e)
+            }
+        }
+    }
+}
+
+pub async fn cmd_edit_status(env: Option<&str>, note_arg: &str, json: bool) -> i32 {
+    let _ = json;
+    let action = "edit-status";
+    let note_id = match parse_note_id_arg(note_arg) {
+        Ok(id) => id,
+        Err(msg) => return edit_fail(action, note_arg, 2, msg),
+    };
+    let mut session = match build_session(env) {
+        Ok(s) => s,
+        Err(msg) => return edit_fail(action, &note_id, 1, msg),
+    };
+    if let Err(e) = bootstrap_typed(&mut session).await {
+        return edit_api_err(action, &note_id, &e);
+    }
+    let (orig, _) = match fetch_editable_note(&mut session, &note_id).await {
+        Ok(v) => v,
+        Err(e) => return edit_api_err(action, &note_id, &e),
+    };
+    edit_out_json(&json!({
+        "ok": true,
+        "action": "edit-status",
+        "note_id": note_id,
+        "title": orig_str(&orig, "title"),
+        "desc": orig_str(&orig, "desc"),
+        "image_count": orig_images(&orig).len(),
+        "privacy_type": orig_privacy(&orig),
+    }));
+    0
+}
+

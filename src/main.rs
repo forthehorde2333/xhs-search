@@ -53,6 +53,10 @@ async fn main() {
         cmd_login(env.as_deref(), &argv).await
     } else if argv.first().map(|s| s.as_str()) == Some("post") {
         cmd_creator_post(&argv).await
+    } else if argv.first().map(|s| s.as_str()) == Some("edit") {
+        cmd_edit_args(env.as_deref(), &argv).await
+    } else if argv.first().map(|s| s.as_str()) == Some("edit-status") {
+        cmd_edit_status_args(env.as_deref(), &argv).await
     } else if argv.first().map(|s| s.as_str()) == Some("upload") {
         cmd_upload(&argv).await
     } else if argv.first().map(|s| s.as_str()) == Some("risk-verify") {
@@ -73,6 +77,8 @@ async fn main() {
         println!("  xhs-cli.exe like-comment <note_id> <comment_id> [--undo] [--yes] [--json]");
         println!("  xhs-cli.exe check | --selftest");
         println!("  xhs-cli.exe doctor [--check-network] [--json]");
+        println!("  xhs-cli.exe edit <note_id/URL> [--title T] [--text C] [--topic 话题]... [--img 路径]... [--private|--public] [--yes] [--json]");
+        println!("  xhs-cli.exe edit-status <note_id/URL> [--json]");
         println!("  xhs-cli.exe mcp [--max-requests 100]");
         0
     };
@@ -171,6 +177,93 @@ async fn cmd_fetch_note_args(env: Option<&str>, argv: &[String]) -> i32 {
         },
     )
     .await
+}
+
+
+fn cmd_edit_parse_error(msg: &str) -> i32 {
+    emit_json(&serde_json::json!({"ok": false, "action": "edit", "code": 2, "msg": msg}));
+    2
+}
+
+async fn cmd_edit_args(env: Option<&str>, argv: &[String]) -> i32 {
+    use xhs_cli::edit_api::EditOptions;
+    let mut opts = EditOptions::default();
+    let mut yes = false;
+    let mut json_out = false;
+    let mut note_arg: Option<String> = None;
+    let mut private_flag = false;
+    let mut public_flag = false;
+
+    let mut i = 1usize;
+    while i < argv.len() {
+        let a = argv[i].as_str();
+        match a {
+            "--title" | "--text" | "--topic" | "--img" => {
+                let Some(val) = argv.get(i + 1) else {
+                    return cmd_edit_parse_error(&format!("参数 {a} 缺少值"));
+                };
+                if val.starts_with("--") {
+                    return cmd_edit_parse_error(&format!("参数 {a} 缺少值（收到 {val}）"));
+                }
+                match a {
+                    "--title" => opts.title = Some(val.clone()),
+                    "--text" => opts.text = Some(val.clone()),
+                    "--topic" => opts.topics.push(val.clone()),
+                    _ => opts.images.push(std::path::PathBuf::from(val)),
+                }
+                i += 2;
+            }
+            "--private" => { private_flag = true; i += 1; }
+            "--public" => { public_flag = true; i += 1; }
+            "--yes" => { yes = true; i += 1; }
+            "--json" => { json_out = true; i += 1; }
+            s if s.starts_with("--") => {
+                return cmd_edit_parse_error(&format!("未知参数: {s}"));
+            }
+            _ => {
+                if note_arg.is_some() {
+                    return cmd_edit_parse_error(&format!("多余的位置参数: {a}"));
+                }
+                note_arg = Some(a.to_string());
+                i += 1;
+            }
+        }
+    }
+
+    if private_flag && public_flag {
+        return cmd_edit_parse_error("--private 与 --public 不能同时使用");
+    }
+    opts.privacy = if private_flag { Some(1) } else if public_flag { Some(0) } else { None };
+    let Some(note) = note_arg else {
+        return cmd_edit_parse_error("缺少位置参数 <note_id/URL>：xhs-cli edit <note_id/URL> [修改项] [--yes]");
+    };
+    xhs_cli::edit_api::cmd_edit(env, &note, opts, yes, json_out).await
+}
+
+async fn cmd_edit_status_args(env: Option<&str>, argv: &[String]) -> i32 {
+    let mut note_arg: Option<String> = None;
+    let mut json_out = false;
+    for a in argv.iter().skip(1) {
+        match a.as_str() {
+            "--json" => json_out = true,
+            s if s.starts_with("--") => {
+                emit_json(&serde_json::json!({"ok": false, "action": "edit-status", "code": 2, "msg": format!("未知参数: {s}")}));
+                return 2;
+            }
+            _ => {
+                if note_arg.is_some() {
+                    emit_json(&serde_json::json!({"ok": false, "action": "edit-status", "code": 2, "msg": format!("多余的位置参数: {a}")}));
+                    return 2;
+                }
+                note_arg = Some(a.clone());
+            }
+        }
+    }
+    let Some(note) = note_arg else {
+        emit_json(&serde_json::json!({"ok": false, "action": "edit-status", "code": 2, "msg": "缺少位置参数 <note_id/URL>"}));
+        return 2;
+    };
+    xhs_cli::edit_api::cmd_edit_status(env, &note, json_out).await
 }
 
 fn emit_json(value: &serde_json::Value) {
