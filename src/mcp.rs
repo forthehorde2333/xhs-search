@@ -309,6 +309,12 @@ async fn real_call_tool(
     args: &Value,
 ) -> Result<Value, ApiError> {
     let home_root = resolve_home(env);
+    // 本地预检必须先于 Session 初始化与 bootstrap：纯 note_id 无 token 时 0 网络请求。
+    let pre_resolved_url = if name == "read_note_basic" {
+        Some(resolve_read_url(&home_root, args)?.1)
+    } else {
+        None
+    };
     let mut guard = session_slot.lock().await;
     if guard.is_none() {
         let mut s = build_session(env).map_err(business_err)?;
@@ -332,7 +338,7 @@ async fn real_call_tool(
             Ok(Value::Array(list))
         }
         "read_note_basic" => {
-            let (_note_id, url) = resolve_read_url(&home_root, args)?;
+            let url = pre_resolved_url.unwrap_or_default();
             let n = get_note_typed(s, &url).await?;
             let parsed = parse_note_url(&url);
             Ok(json!({

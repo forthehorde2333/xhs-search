@@ -295,3 +295,73 @@ fn mcp_subprocess_risk_461_trips_breaker_and_max_requests_clamped() {
     assert_eq!(DEFAULT_MAX_REQUESTS, 100);
     assert_eq!(HARD_MAX_REQUESTS, 500);
 }
+
+#[test]
+fn mcp_subprocess_missing_token_makes_zero_network_requests() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let hits2 = hits.clone();
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop2 = stop.clone();
+    let srv = std::thread::spawn(move || {
+        listener.set_nonblocking(true).unwrap();
+        while !stop2.load(std::sync::atomic::Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    use std::io::{Read, Write};
+                    hits2.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    stream.set_nonblocking(false).unwrap();
+                    let mut buf = [0u8; 4096];
+                    let _ = stream.read(&mut buf);
+                    let body = "{\"code\":-100,\"success\":false}";
+                    let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(20)),
+                Err(_) => break,
+            }
+        }
+    });
+
+    let home = tmp_home("no-token");
+    let cookies_json = json!({"cookies":[{"name":"a1","value":"test-a1-value"},{"name":"gid","value":"test-gid-value"}]}).to_string();
+    std::fs::write(home.join("bin").join("cookies.json"), cookies_json).unwrap();
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_xhs-cli"))
+        .arg("mcp")
+        .env("XHS_HOME", &home)
+        .env("XHS_EDITH_BASE_URL_OVERRIDE", format!("http://{addr}"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn().unwrap();
+    {
+        use std::io::Write;
+        let stdin = child.stdin.as_mut().unwrap();
+        writeln!(stdin, "{}", call_line(1, "read_note_basic", json!({"url_or_id":"68abc1234567890abcdef123456"}))).unwrap();
+    }
+    let out = child.wait_with_output().unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = srv.join();
+    assert_eq!(out.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let rows: Vec<Value> = stdout.lines().map(|l| serde_json::from_str(l).expect("合法 JSON")).collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["result"]["isError"], true);
+    let text = rows[0]["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("xsec_token") || text.contains("链接"), "提示应说明补 token 或带链接: {text}");
+    assert_eq!(hits.load(std::sync::atomic::Ordering::Relaxed), 0, "缺 token 本地预检失败必须 0 网络请求");
+}
+
+#[test]
+fn mcp_selftest_flag_does_not_trigger_global_selftest() {
+    let home = tmp_home("selftest");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_xhs-cli"))
+        .args(["mcp", "--selftest"])
+        .env("XHS_HOME", &home)
+        .output().unwrap();
+    assert_eq!(out.status.code(), Some(2), "stdout={} stderr={}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.stdout.is_empty(), "mcp --selftest stdout 必须为空");
+}
+

@@ -7,7 +7,7 @@ use xhs_cli::login::{clear_pending_state, login_send, login_verify};
 async fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let env = std::env::var("XHS_HOME").ok();
-    let code = if argv.iter().any(|a| a == "--selftest") {
+    let code = if argv.first().map(|s| s.as_str()) == Some("--selftest") {
         selftest()
     } else if argv.first().map(|s| s.as_str()) == Some("search")
         && argv.get(1).map(|s| !s.is_empty()).unwrap_or(false)
