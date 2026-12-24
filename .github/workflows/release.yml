@@ -52,7 +52,7 @@ jobs:
           $installLines = @(
             "xhs-cli Windows 预编译包"
             "1. 解压后把 xhs-cli.exe 放到任意目录，或将该目录加入 PATH。"
-            "2. 首次使用运行 xhs-cli login send <手机号> 登录（或用 xhs-cli login qr 扫码登录）。"
+            "2. 首次使用运行 xhs-cli login send <手机号> 发送验证码，再运行 xhs-cli login verify <手机号> <验证码> 完成登录（或用 xhs-cli login import-cookie 导入 cookie）。"
             "3. 所有写命令默认只预览（dry-run），确认无误后加 --yes 才会真正发送。"
             "4. edit 编辑命令若返回 uncertain:true，请先运行 xhs-cli edit-status <笔记ID> 核对，切勿盲目重试。"
           )
