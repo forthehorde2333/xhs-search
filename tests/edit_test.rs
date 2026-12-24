@@ -437,6 +437,8 @@ enum PutMode {
     Ok,
     Risk461,
     DropConnection,
+    BadJson,
+    BadGateway502,
 }
 
 struct CliMockCfg {
@@ -568,6 +570,14 @@ fn spawn_cli_mock(cfg: CliMockCfg) -> CliMock {
                             match put_mode {
                                 PutMode::Ok => {
                                     body = json!({"code":0,"success":true,"data":{}}).to_string();
+                                }
+                                PutMode::BadJson => {
+                                    status = "200 OK";
+                                    body = "<html>not json</html>".to_string();
+                                }
+                                PutMode::BadGateway502 => {
+                                    status = "502 Bad Gateway";
+                                    body = "<html>bad gateway</html>".to_string();
                                 }
                                 PutMode::Risk461 => {
                                     status = "461 Precondition Required";
@@ -767,7 +777,34 @@ fn edit_cli_rejects_conflicting_privacy_and_empty_opts_with_exit_2() {
     let (code2, v2, _, _) = run_edit_cli(&["edit", "n123", "--yes"], &mock, "conf2");
     assert_eq!(code2, 2);
     assert_eq!(v2["ok"], false);
+    let (code3, v3, _, _) = run_edit_cli(&["edit", "n123", "--title", "--text", "x"], &mock, "conf3");
+    assert_eq!(code3, 2);
+    assert_eq!(v3["ok"], false);
     let ev = mock.events.lock().unwrap().clone();
     assert!(ev.is_empty(), "本地参数错误不得发任何网络请求: {ev:?}");
+}
+
+#[test]
+fn edit_yes_bad_json_response_is_uncertain_no_retry() {
+    let mock = spawn_cli_mock(CliMockCfg { put_mode: PutMode::BadJson, ..Default::default() });
+    let (code, v, so, _) = run_edit_cli(&["edit", "n123", "--title", "新标题", "--yes", "--json"], &mock, "bj");
+    assert_eq!(code, 1, "so={so}");
+    assert_eq!(v["ok"], false, "v={v}");
+    assert_eq!(v["uncertain"], true, "v={v}");
+    assert!(v["msg"].as_str().unwrap_or("").contains("edit-status"), "msg 应提示 edit-status: {v}");
+    let ev = mock.events.lock().unwrap().clone();
+    assert_eq!(count_event(&ev, "PUT update"), 1, "BadJson 绝不重试 PUT: {ev:?}");
+}
+
+#[test]
+fn edit_yes_http_502_is_uncertain_no_retry() {
+    let mock = spawn_cli_mock(CliMockCfg { put_mode: PutMode::BadGateway502, ..Default::default() });
+    let (code, v, so, _) = run_edit_cli(&["edit", "n123", "--title", "新标题", "--yes", "--json"], &mock, "bg502");
+    assert_eq!(code, 1, "so={so}");
+    assert_eq!(v["ok"], false, "v={v}");
+    assert_eq!(v["uncertain"], true, "v={v}");
+    assert!(v["msg"].as_str().unwrap_or("").contains("edit-status"), "msg 应提示 edit-status: {v}");
+    let ev = mock.events.lock().unwrap().clone();
+    assert_eq!(count_event(&ev, "PUT update"), 1, "502 绝不重试 PUT: {ev:?}");
 }
 

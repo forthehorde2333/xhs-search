@@ -424,7 +424,7 @@ pub fn merge_edit_payload(
 // ---- Task 6: CLI 编排（cmd_edit / cmd_edit_status） ----
 
 use crate::creator::{risk_warning, search_topic_name, upload_one_image};
-use crate::http::{get_creator_api_typed as http_get_typed, put_api_typed};
+use crate::http::put_api_typed;
 use crate::session::{bootstrap_typed, build_session};
 
 fn step_delay() -> Duration {
@@ -651,9 +651,7 @@ pub async fn cmd_edit(env: Option<&str>, note_arg: &str, opts: EditOptions, yes:
             }
         }
     }
-    if !opts.topics.is_empty() || !uploaded_images.is_empty() {
-        tokio::time::sleep(step_delay()).await;
-    }
+    tokio::time::sleep(step_delay()).await;
 
     // 步 4：本地合并并硬校验，失败绝不 PUT
     let uploaded_opt = if opts.images.is_empty() { None } else { Some(uploaded_images.as_slice()) };
@@ -701,7 +699,7 @@ pub async fn cmd_edit(env: Option<&str>, note_arg: &str, opts: EditOptions, yes:
                 Duration::from_millis(2000).max(step_delay())
             };
             tokio::time::sleep(wait).await;
-            let readback = http_get_typed(&mut session, &format!("{DETAIL_API}?note_id={note_id}&source=web&edit_mode=1")).await;
+            let readback = get_creator_api_typed(&mut session, &format!("{DETAIL_API}?note_id={note_id}&source=web&edit_mode=1")).await;
             let (verified, summary) = match readback {
                 Ok(rb) => {
                     let rob = rb.get("data").filter(|d| d.is_object()).unwrap_or(&rb);
@@ -736,13 +734,13 @@ pub async fn cmd_edit(env: Option<&str>, note_arg: &str, opts: EditOptions, yes:
             0
         }
         Err(e) => {
-            if e.message.starts_with("UNCERTAIN_PUT:") {
+            if e.message.starts_with("UNCERTAIN_PUT:") || (e.kind == ErrorKind::Business && e.message.starts_with("HTTP 5")) {
                 edit_out_json(&json!({
                     "ok": false,
                     "action": action,
                     "note_id": note_id,
                     "uncertain": true,
-                    "msg": "编辑请求已发出但响应不确定，平台可能已生效。请勿直接重跑 edit，请先用只读命令核对：xhs-cli edit-status <note_id>",
+                    "msg": "编辑请求已发出但响应不确定（网络中断/非JSON响应/网关5xx），平台可能已生效。请勿直接重跑 edit，请先用只读命令核对：xhs-cli edit-status <note_id>",
                     "detail": e.message,
                 }));
                 1

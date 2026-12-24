@@ -63,11 +63,14 @@ xhs-cli delete-comment <note_id> <comment_id> [--yes] [--json]     # 删除自�
 xhs-cli like <note_id> [--undo] [--yes] [--json]
 xhs-cli fav <note_id> [--undo] [--yes] [--json]
 xhs-cli like-comment <note_id> <comment_id> [--undo] [--yes] [--json]
+xhs-cli edit <笔记链接或ID> [--title ...] [--text ...] [--topic ...] [--img ...] [--private|--public]
+xhs-cli edit-status <笔记链接或ID>                         # 只读查看编辑状态与原稿摘要
 ```
 
 - **不加 `--yes`**：输出 `{"ok":true,"dry_run":true,"preview":...}`，退出码 0，不发任何网络请求。
 - **导流风险提示**：若评论或笔记文案包含微信/手机号/扫码加群等疑似站外导流特征，预览与实发结果会附带 `warning` 字段提醒限流风险（仅提醒，不阻断）。
 - **加 `--yes`**：执行一次真实请求。成功后返回 `ok:true` 表示服务端已受理，但**平台可能进行机器审核或影子折叠**，请稍后人工确认是否公开可见。
+- `edit` 默认只读拉原稿预览（dry-run，绝不上传图或修改），确认预览后加 `--yes` 原地更新；若返回 `uncertain:true`（响应不确定）绝不盲目重发，先跑 `edit-status` 核对。
 
 ### 图片上传与图文发帖（写操作）
 
