@@ -54,6 +54,7 @@ cargo build --release
 ```
 
 产物位于 `target/release/xhs-cli.exe`。也可执行 `cargo install --path .` 安装到 cargo bin 目录。
+
 ## 登录态（Cookie）
 
 - 数据目录：`XHS_HOME`（未设时默认 `~/.xhs-search`），登录态保存在 `$XHS_HOME/bin/cookies.json`。
@@ -144,6 +145,8 @@ MCP 客户端配置示例（`mcpServers` JSON，把路径换成你的 `xhs-cli.e
 ```
 
 ### 终端演示截图
+
+> 示意截图：使用虚构示例数据，终端输出为便于阅读做了多行美化，真实 `--json` 输出为单行紧凑 JSON；`doctor` 的 home 路径为占位。
 
 ![xhs-cli 演示](docs/assets/xhs-cli-demo.png)
 
