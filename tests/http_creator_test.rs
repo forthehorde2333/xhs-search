@@ -216,3 +216,26 @@ async fn put_network_error_returns_uncertain_put() {
     assert!(!err.message.contains("test-a1"), "错误消息不得泄漏 cookie");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn put_risk_code_300012_on_http_200_is_risk_blocked_and_merges_set_cookie() {
+    let _lock = ENV_LOCK.lock().await;
+    let m = spawn_mock(
+        "200 OK",
+        "Set-Cookie: a1=updated-cookie-value; Path=/\r\n",
+        r#"{"success":false,"code":300012,"msg":"risk"}"#,
+    );
+    let _g = set_base_url_override(&m.base_url);
+    let (mut s, dir) = make_session("put-risk-cookie");
+    let err = put_api_typed(&mut s, "/web_api/sns/capa/postgw/note/update", "{}")
+        .await
+        .expect_err("code=300012 should fail");
+    assert_eq!(err.kind, ErrorKind::RiskBlocked);
+    assert_eq!(exit_code_of(&err), 5);
+    assert!(!err.message.starts_with("UNCERTAIN_PUT"), "业务风控不得加 UNCERTAIN_PUT 前缀: {}", err.message);
+    assert_eq!(m.requests.lock().unwrap().len(), 1, "PUT 绝不重试");
+    let header = xhs_cli::config::cookie_header(&s.cookies);
+    assert!(header.split("; ").any(|kv| kv == "a1=updated-cookie-value"), "Set-Cookie 应更新 session 的 a1");
+    assert!(!header.split("; ").any(|kv| kv == "a1=test-a1"), "旧的 a1 不应残留");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -26,6 +26,15 @@ async fn main() {
             _ => "",
         };
         cmd_fetch(env.as_deref(), &argv[1], picks).await
+    } else if argv.first().map(|s| s.as_str()) == Some("doctor") {
+        xhs_cli::doctor::cmd_doctor(
+            env.as_deref(),
+            xhs_cli::doctor::DoctorOptions {
+                check_network: argv.iter().any(|a| a == "--check-network"),
+                json: argv.iter().any(|a| a == "--json"),
+            },
+        )
+        .await
     } else if argv.first().map(|s| s.as_str()) == Some("check") {
         cmd_check(env.as_deref())
     } else if argv.first().map(|s| s.as_str()) == Some("login") {
@@ -50,6 +59,7 @@ async fn main() {
         println!("  xhs-cli.exe fav <note_id> [--undo] [--yes] [--json]");
         println!("  xhs-cli.exe like-comment <note_id> <comment_id> [--undo] [--yes] [--json]");
         println!("  xhs-cli.exe check | --selftest");
+        println!("  xhs-cli.exe doctor [--check-network] [--json]");
         0
     };
     std::process::exit(code);

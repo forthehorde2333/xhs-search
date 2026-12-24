@@ -3,6 +3,7 @@ pub mod cli;
 pub mod config;
 pub mod creator;
 pub mod crypto;
+pub mod doctor;
 pub mod ds;
 pub mod error;
 pub mod headers;
