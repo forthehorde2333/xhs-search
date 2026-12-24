@@ -1,4 +1,4 @@
-use xhs_cli::cli::{cmd_check, cmd_fetch, cmd_search, selftest};
+use xhs_cli::cli::{FetchNoteOptions, cmd_check, cmd_fetch, cmd_fetch_note, cmd_search, selftest};
 use xhs_cli::interact_api::{comment_payload, comment_like_payload, delete_comment_payload, exec_write_post, note_fav_payload, note_like_payload};
 use xhs_cli::error::{exit_code_of};
 use xhs_cli::login::{clear_pending_state, login_send, login_verify};
@@ -17,6 +17,10 @@ async fn main() {
             .and_then(|s| s.parse::<usize>().ok())
             .unwrap_or(20);
         cmd_search(env.as_deref(), &argv[1], count).await
+    } else if argv.first().map(|s| s.as_str()) == Some("fetch")
+        && argv.iter().any(|a| a == "--note")
+    {
+        cmd_fetch_note_args(env.as_deref(), &argv).await
     } else if argv.first().map(|s| s.as_str()) == Some("fetch")
         && argv.get(1).map(|s| !s.is_empty()).unwrap_or(false)
     {
@@ -51,6 +55,7 @@ async fn main() {
         println!("用法:");
         println!("  xhs-cli.exe search \"<关键词>\" [条数]");
         println!("  xhs-cli.exe fetch <目录> --picks 1,3,5");
+        println!("  xhs-cli.exe fetch --note <URL或note_id> [--note ...] [--token T] [--comments] [--images] [--out 目录]");
         println!("  xhs-cli.exe login send <手机号>");
         println!("  xhs-cli.exe login verify <手机号> <验证码>");
         println!("  xhs-cli.exe comment <note_id> --text 内容 [--reply ID] [--yes] [--json]");
@@ -63,6 +68,79 @@ async fn main() {
         0
     };
     std::process::exit(code);
+}
+
+async fn cmd_fetch_note_args(env: Option<&str>, argv: &[String]) -> i32 {
+    let mut targets = Vec::new();
+    let mut token: Option<String> = None;
+    let mut out_dir: Option<std::path::PathBuf> = None;
+    let mut comments = false;
+    let mut images = false;
+    let mut i = 1usize;
+    while i < argv.len() {
+        let flag = argv[i].as_str();
+        let take_value = |i: usize, flag: &str| -> Result<&str, String> {
+            match argv.get(i + 1) {
+                Some(v) if !v.is_empty() && !v.starts_with("--") => Ok(v.as_str()),
+                _ => Err(format!("参数错误：{flag} 缺少参数值")),
+            }
+        };
+        match flag {
+            "--note" => match take_value(i, flag) {
+                Ok(v) => {
+                    targets.push(v.to_string());
+                    i += 2;
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    return 2;
+                }
+            },
+            "--token" => match take_value(i, flag) {
+                Ok(v) => {
+                    token = Some(v.to_string());
+                    i += 2;
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    return 2;
+                }
+            },
+            "--out" => match take_value(i, flag) {
+                Ok(v) => {
+                    out_dir = Some(std::path::PathBuf::from(v));
+                    i += 2;
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    return 2;
+                }
+            },
+            "--comments" => {
+                comments = true;
+                i += 1;
+            }
+            "--images" => {
+                images = true;
+                i += 1;
+            }
+            _ => {
+                eprintln!("参数错误：未知参数 {flag}");
+                return 2;
+            }
+        }
+    }
+    cmd_fetch_note(
+        env,
+        FetchNoteOptions {
+            targets,
+            token,
+            comments,
+            images,
+            out_dir,
+        },
+    )
+    .await
 }
 
 fn emit_json(value: &serde_json::Value) {

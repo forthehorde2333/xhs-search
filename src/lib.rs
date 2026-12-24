@@ -17,4 +17,5 @@ pub mod session;
 pub mod sign;
 pub mod signcfg;
 pub mod state;
+pub mod token_index;
 pub mod websectiga;

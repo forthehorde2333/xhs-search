@@ -5,7 +5,9 @@ pub mod feed;
 pub mod search;
 pub mod user;
 
-pub use comment::{Comment, SubComment, get_comments, map_comments};
+pub use comment::{
+    Comment, SubComment, get_comments, get_comments_first_page, map_comments,
+};
 pub use feed::{Note, NoteRef, get_note, map_note, parse_note_url};
 pub use search::{SearchRow, map_search_items, search_notes};
 pub use user::user_me;

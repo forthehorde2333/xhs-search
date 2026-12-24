@@ -162,6 +162,30 @@ async fn expand_sub_comments(
     Ok(())
 }
 
+/// 只取第一页一级评论（cursor=""，请求 1 次，不翻页也不挖楼中楼），按 likes 降序。
+pub async fn get_comments_first_page(s: &mut Session, url: &str) -> Result<Vec<Comment>, String> {
+    let parsed = super::parse_note_url(url);
+    let query = urlencode(&[
+        ("note_id", parsed.note_id.as_str()),
+        ("cursor", ""),
+        ("top_comment_id", ""),
+        ("image_formats", IMAGE_FORMATS_JOINED),
+        ("xsec_token", parsed.xsec_token.as_str()),
+    ]);
+    let api = format!("{COMMENT_PAGE_API}?{query}");
+    let v = get_json_async(s, &api).await?;
+    if v.get("success").and_then(|x| x.as_bool()) == Some(false) {
+        return Err(err_msg(&v, "comments 失败"));
+    }
+    let rows = v
+        .get("data")
+        .and_then(|d| d.get("comments"))
+        .and_then(|c| c.as_array())
+        .map(|a| a.as_slice())
+        .unwrap_or(&[]);
+    Ok(map_comment_rows(rows))
+}
+
 /// 取一条笔记的全部评论（含楼中楼），按 likes 降序。
 pub async fn get_comments(s: &mut Session, url: &str) -> Result<Vec<Comment>, String> {
     let parsed = super::parse_note_url(url);

@@ -6,7 +6,10 @@ use std::time::Duration;
 use chrono::Local;
 use serde::Serialize;
 
-use crate::api::{Comment, Note, SearchRow, SubComment, get_comments, get_note, search_notes};
+use crate::api::{
+    Comment, Note, SearchRow, SubComment, get_comments, get_comments_first_page, get_note,
+    parse_note_url, search_notes,
+};
 use crate::config::{read_cookies, resolve_home, resolve_paths};
 use crate::output::{note_to_markdown, now_stamp, parse_picks, row_line, safe_name, url_of};
 use crate::session::{bootstrap, build_session};
@@ -79,6 +82,9 @@ pub async fn cmd_search(env: Option<&str>, keyword: &str, count: usize) -> i32 {
     if let Err(e) = std::fs::write(dir.join("feeds-index.txt"), index_text) {
         eprintln!("写 feeds-index.txt 失败: {e}");
         return 1;
+    }
+    if let Err(e) = crate::token_index::save_search_tokens(&session.home.root, &rows) {
+        eprintln!("[warn] 更新 xsec_token 索引失败: {e}");
     }
     println!("[dir] {}", dir.display());
     println!(
@@ -285,6 +291,239 @@ pub async fn cmd_fetch(env: Option<&str>, dir: &str, picks: &str) -> i32 {
         println!("  {b}");
     }
     if bad.len() == picks.len() { 1 } else { 0 }
+}
+
+
+/// 合法的纯 note_id：长度 1..=32 且全部为 ASCII 字母数字。
+fn is_valid_bare_note_id(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 32 && s.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
+fn looks_like_http_url(target: &str) -> bool {
+    let lower = target.to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
+/// 解析一个 target：URL 用 parse_note_url 提取 note_id/xsec_token；
+/// 纯 ID（非空、仅 ASCII 字母数字、长度 1..=32）查 explicit_token 或缓存 token；
+/// 两者都没有返回 Err 提示文案。返回 (note_id, xsec_token)。
+pub fn resolve_note_target(
+    target: &str,
+    explicit_token: Option<&str>,
+    cached_token: Option<&str>,
+) -> Result<(String, String), String> {
+    let trimmed = target.trim();
+    if looks_like_http_url(trimmed) {
+        let parsed = parse_note_url(trimmed);
+        if !is_valid_bare_note_id(&parsed.note_id) {
+            return Err(format!("笔记 URL 中的 note_id 非法: {trimmed}"));
+        }
+        for cand in [
+            Some(parsed.xsec_token.as_str()),
+            explicit_token,
+            cached_token,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let t = cand.trim();
+            if !t.is_empty() {
+                return Ok((parsed.note_id, t.to_string()));
+            }
+        }
+        return Err(format!("缺少 xsec_token：URL 未携带 token，本地也无缓存（{trimmed}）"));
+    }
+    if !is_valid_bare_note_id(trimmed) {
+        return Err(format!(
+            "非法 note_id（仅允许 1..=32 位 ASCII 字母数字）: {target:?}"
+        ));
+    }
+    for cand in [explicit_token, cached_token].into_iter().flatten() {
+        let t = cand.trim();
+        if !t.is_empty() {
+            return Ok((trimmed.to_string(), t.to_string()));
+        }
+    }
+    Err(format!(
+        "缺少 xsec_token：note_id {trimmed} 不在本地索引中，请传完整 URL（带 xsec_token）或 --token"
+    ))
+}
+
+pub struct FetchNoteOptions {
+    pub targets: Vec<String>,
+    pub token: Option<String>,
+    pub comments: bool,
+    pub images: bool,
+    pub out_dir: Option<std::path::PathBuf>,
+}
+
+/// fetch --note 直读模式：只读拉笔记详情、可选第一页评论与图片并落盘。
+pub async fn cmd_fetch_note(env: Option<&str>, opts: FetchNoteOptions) -> i32 {
+    if opts.targets.is_empty() {
+        eprintln!("参数错误：--note 至少指定一个笔记 URL 或 note_id");
+        return 2;
+    }
+    if opts.token.is_some() && opts.targets.len() != 1 {
+        eprintln!("参数错误：--token 仅在单个 --note 时可用");
+        return 2;
+    }
+    let home_root = resolve_home(env);
+    let mut resolved: Vec<(String, String)> = Vec::with_capacity(opts.targets.len());
+    for target in &opts.targets {
+        // 先从 target 提取候选 note_id 用于查缓存；非法格式在 resolve_note_target 中被拒绝。
+        let trimmed = target.trim();
+        let cache_key = if looks_like_http_url(trimmed) {
+            parse_note_url(trimmed).note_id
+        } else {
+            trimmed.to_string()
+        };
+        let cached = lookup_cached_token(&home_root, &cache_key);
+        let explicit = if opts.targets.len() == 1 {
+            opts.token.as_deref()
+        } else {
+            None
+        };
+        match resolve_note_target(target, explicit, cached.as_deref()) {
+            Ok(pair) => resolved.push(pair),
+            Err(msg) => {
+                eprintln!("{msg}");
+                // 非法格式属本地参数错误（2）；合法 note_id/URL 但缺 token 属运行前置失败（1），且零网络。
+                return if msg.starts_with("非法") || msg.starts_with("笔记 URL 中的 note_id 非法") {
+                    2
+                } else {
+                    1
+                };
+            }
+        }
+    }
+
+    let mut session = match build_session(env) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    if let Err(e) = bootstrap(&mut session).await {
+        eprintln!("{e}");
+        return 1;
+    }
+
+    let img_client = if opts.images {
+        match build_image_client() {
+            Ok(c) => Some(c),
+            Err(e) => {
+                eprintln!("{e}");
+                return 1;
+            }
+        }
+    } else {
+        None
+    };
+
+    let multi = resolved.len() > 1;
+    let total = resolved.len();
+    let mut ok_count = 0usize;
+    let mut fail_count = 0usize;
+    for (i, (note_id, token)) in resolved.iter().enumerate() {
+        if i > 0 {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+        }
+        let url = format!(
+            "https://www.xiaohongshu.com/explore/{note_id}?xsec_token={token}&xsec_source=pc_search"
+        );
+        let dir = match &opts.out_dir {
+            Some(base) => {
+                if multi {
+                    base.join(note_id)
+                } else {
+                    base.clone()
+                }
+            }
+            None => {
+                let folder = session
+                    .home
+                    .root
+                    .join(format!("note-{note_id}-{}", now_stamp(Local::now())));
+                if multi {
+                    folder.join(note_id)
+                } else {
+                    folder
+                }
+            }
+        };
+        let result: Result<(), String> = async {
+            std::fs::create_dir_all(&dir).map_err(|e| format!("创建目录失败 {}: {e}", dir.display()))?;
+            let note = get_note(&mut session, &url).await?;
+            let comments = if opts.comments {
+                match get_comments_first_page(&mut session, &url).await {
+                    Ok(c) => c,
+                    Err(e) => {
+                        eprintln!("[warn] 拉取第一页评论失败（{note_id}）: {e}");
+                        Vec::new()
+                    }
+                }
+            } else {
+                Vec::new()
+            };
+            let big = match (&img_client, note.images.is_empty()) {
+                (Some(client), false) => {
+                    let img_dir = dir.join("images");
+                    std::fs::create_dir_all(&img_dir)
+                        .map_err(|e| format!("创建图片目录失败 {}: {e}", img_dir.display()))?;
+                    download_images(client, &note.images, &img_dir, note_id).await
+                }
+                _ => Vec::new(),
+            };
+            let note_json = to_pretty_one_space(&serde_json::json!({
+                "note": note,
+                "comments": comments,
+            }))?;
+            let json_path = dir.join("note.json");
+            std::fs::write(&json_path, note_json)
+                .map_err(|e| format!("写 {} 失败: {e}", json_path.display()))?;
+            let md = note_to_markdown(&note, &comments, 1, &big);
+            let md_path = dir.join("笔记.md");
+            std::fs::write(&md_path, md)
+                .map_err(|e| format!("写 {} 失败: {e}", md_path.display()))?;
+            if let Err(e) =
+                crate::token_index::save_single_token(&session.home.root, note_id, token)
+            {
+                eprintln!("[warn] 更新 xsec_token 索引失败: {e}");
+            }
+            let title = if note.title.is_empty() { "(无标题)" } else { &note.title };
+            println!(
+                "  [{}/{}] {} | 赞 {} | 评论 {} 条（落盘 {} 条） | 大图 {} 张",
+                ok_count + 1,
+                total,
+                title.chars().take(28).collect::<String>(),
+                note.liked,
+                note.comments,
+                comments.len(),
+                big.len()
+            );
+            println!("[dir] {}", dir.display());
+            println!("[md] {}", md_path.display());
+            Ok(())
+        }
+        .await;
+        match result {
+            Ok(()) => ok_count += 1,
+            Err(e) => {
+                fail_count += 1;
+                eprintln!("  [{note_id}] 读取失败: {e}");
+            }
+        }
+    }
+    println!("[fetch --note 完成] 成功 {ok_count}/{total}，失败 {fail_count}");
+    if fail_count == total { 1 } else { 0 }
+}
+
+fn lookup_cached_token(home_root: &Path, note_id: &str) -> Option<String> {
+    if !is_valid_bare_note_id(note_id) {
+        return None;
+    }
+    crate::token_index::lookup_token(home_root, note_id)
 }
 
 /// 收集缺件清单：源码文件、cookies.json 及必需 cookie（a1 / web_session / gid）。
