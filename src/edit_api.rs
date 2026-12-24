@@ -164,11 +164,11 @@ pub async fn fetch_editable_note(session: &mut Session, note_id: &str) -> Result
         ));
     }
 
-    // 测试友好间隔：默认固定 1.5s；XHS_EDIT_STEP_DELAY_MS 仅供本地测试覆盖毫秒数（设 0 跳过等待）。
+    // 测试友好间隔：默认随机 1.5–2.5s；XHS_EDIT_STEP_DELAY_MS 仅供本地测试覆盖毫秒数（设 0 跳过等待）。
     let delay_ms = std::env::var("XHS_EDIT_STEP_DELAY_MS")
         .ok()
         .and_then(|s| s.trim().parse::<u64>().ok())
-        .unwrap_or(1500);
+        .unwrap_or_else(|| rand::random_range(1500..=2500u64));
     tokio::time::sleep(Duration::from_millis(delay_ms)).await;
 
     let bind_env = match get_creator_api_typed(session, &format!("{BUSINESS_BIND_API}?note_id={note_id}")).await {
@@ -224,13 +224,20 @@ fn build_image_info(original: &Value, opts: &EditOptions, uploaded_images: Optio
     if !opts.images.is_empty() {
         if let Some(list) = uploaded_images {
             if list.is_empty() {
-                return Err("替换图片列表为空，图文笔记至少保留一张图片".to_string());
+                return Err("PARAM:替换图片列表为空，图文笔记至少保留一张图片".to_string());
             }
             return Ok(Value::Array(list.to_vec()));
         }
         let placeholders: Vec<Value> = opts.images.iter().map(|p| {
+            let (w, h) = std::fs::read(p)
+                .ok()
+                .and_then(|b| crate::creator::image_size(&b))
+                .map(|(w, h, _)| (w, h))
+                .unwrap_or((0, 0));
             json!({
                 "local_path": p.to_string_lossy(),
+                "width": w,
+                "height": h,
                 "file_id": "（--yes 执行时上传后填充）",
             })
         }).collect();
@@ -238,7 +245,7 @@ fn build_image_info(original: &Value, opts: &EditOptions, uploaded_images: Optio
     }
     let arr = extract_original_images(original);
     if arr.is_empty() {
-        return Err("image_info 为空，图文笔记必须至少包含一张带 file_id 的图片".to_string());
+        return Err("PARAM:image_info 为空，图文笔记必须至少包含一张带 file_id 的图片".to_string());
     }
     Ok(Value::Array(arr))
 }
@@ -357,11 +364,11 @@ pub fn merge_edit_payload(
 
     let orig_title = pick_str("title").unwrap_or_default();
     let title = opts.title.clone().unwrap_or(orig_title);
-    check_title(&title)?;
+    check_title(&title).map_err(|e| format!("PARAM:{e}"))?;
 
     let orig_desc = pick_str("desc").unwrap_or_default();
     let mut desc = match &opts.text {
-        Some(t) => { check_text(t)?; t.clone() }
+        Some(t) => { check_text(t).map_err(|e| format!("PARAM:{e}"))?; t.clone() }
         None => orig_desc,
     };
     if !opts.topics.is_empty() {
@@ -369,10 +376,10 @@ pub fn merge_edit_payload(
     }
     if opts.text.is_none() && opts.topics.is_empty() {
         if desc.chars().count() > 1000 {
-            return Err(format!("正文不能超过 1000 个字（当前 {} 字）", desc.chars().count()));
+            return Err(format!("PARAM:正文不能超过 1000 个字（当前 {} 字）", desc.chars().count()));
         }
     } else {
-        check_text(&desc)?;
+        check_text(&desc).map_err(|e| format!("PARAM:{e}"))?;
     }
 
     let image_info = build_image_info(original, opts, uploaded_images)?;
@@ -439,6 +446,14 @@ fn edit_out_json(v: &Value) {
     match serde_json::to_string(v) {
         Ok(s) => println!("{s}"),
         Err(e) => println!("{{\"ok\":false,\"action\":\"edit\",\"msg\":\"JSON 序列化失败: {e}\"}}"),
+    }
+}
+
+/// 区分参数类错误（PARAM: 前缀 → 退出码 2）与运行期合并错误（→ 退出码 1）。
+fn split_param_err(msg: &str) -> (i32, &str) {
+    match msg.strip_prefix("PARAM:") {
+        Some(rest) => (2, rest),
+        None => (1, msg),
     }
 }
 
@@ -578,7 +593,10 @@ pub async fn cmd_edit(env: Option<&str>, note_arg: &str, opts: EditOptions, yes:
         };
         let payload = match merge_edit_payload(&note_id, &orig, &binds, &opts, &resolved_tags, None) {
             Ok(p) => p,
-            Err(msg) => return edit_fail(action, &note_id, 1, msg),
+            Err(msg) => {
+                let (code, text) = split_param_err(&msg);
+                return edit_fail(action, &note_id, code, text);
+            }
         };
 
         let mut changes: Vec<&str> = Vec::new();
@@ -657,7 +675,10 @@ pub async fn cmd_edit(env: Option<&str>, note_arg: &str, opts: EditOptions, yes:
     let uploaded_opt = if opts.images.is_empty() { None } else { Some(uploaded_images.as_slice()) };
     let payload = match merge_edit_payload(&note_id, &orig, &binds, &opts, &resolved_tags, uploaded_opt) {
         Ok(p) => p,
-        Err(msg) => return edit_fail(action, &note_id, 1, msg),
+        Err(msg) => {
+            let (code, text) = split_param_err(&msg);
+            return edit_fail(action, &note_id, code, text);
+        }
     };
     let title_ok = payload.pointer("/common/title").and_then(|v| v.as_str())
         .map(|t| { let n = t.trim().chars().count(); n > 0 && n <= 20 })
@@ -705,10 +726,8 @@ pub async fn cmd_edit(env: Option<&str>, note_arg: &str, opts: EditOptions, yes:
                     let rob = rb.get("data").filter(|d| d.is_object()).unwrap_or(&rb);
                     let rb_title = orig_str(rob, "title").trim().to_string();
                     let rb_desc = orig_str(rob, "desc");
-                    let prefix20: String = sub_desc.chars().take(20).collect();
                     let title_match = rb_title == sub_title;
-                    let desc_match = rb_desc.trim() == sub_desc.trim()
-                        || (!prefix20.is_empty() && rb_desc.contains(&prefix20));
+                    let desc_match = rb_desc.trim() == sub_desc.trim();
                     (title_match && desc_match, readback_summary_of(rob))
                 }
                 Err(_) => (false, Value::Null),
@@ -769,14 +788,22 @@ pub async fn cmd_edit_status(env: Option<&str>, note_arg: &str, json: bool) -> i
         Ok(v) => v,
         Err(e) => return edit_api_err(action, &note_id, &e),
     };
+    let desc_full = orig_str(&orig, "desc");
+    let desc_excerpt: String = desc_full.chars().take(80).collect();
+    let updated_at = orig.get("last_update_time").or_else(|| orig.get("time"))
+        .or_else(|| orig.pointer("/common/last_update_time"))
+        .or_else(|| orig.pointer("/common/time"))
+        .cloned()
+        .unwrap_or(Value::Null);
     edit_out_json(&json!({
         "ok": true,
         "action": "edit-status",
         "note_id": note_id,
         "title": orig_str(&orig, "title"),
-        "desc": orig_str(&orig, "desc"),
+        "desc_excerpt": desc_excerpt,
         "image_count": orig_images(&orig).len(),
         "privacy_type": orig_privacy(&orig),
+        "updated_at": updated_at,
     }));
     0
 }

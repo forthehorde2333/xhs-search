@@ -43,6 +43,7 @@ fn sample_note() -> Note {
         collected: 1,
         comments: 2,
         images: Vec::new(),
+        tags: Vec::new(),
     }
 }
 
@@ -114,6 +115,7 @@ fn note_to_markdown_handles_empty_parts() {
         collected: 0,
         comments: 0,
         images: Vec::new(),
+        tags: Vec::new(),
     };
     let md = note_to_markdown(&note, &[], 2, &[]);
     assert_eq!(md, "## 2. (无标题)\n\n- 作者：? ·  · 收藏 0 · 赞 0 · 评论 0\n");

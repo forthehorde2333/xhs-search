@@ -22,6 +22,8 @@ pub struct Note {
     pub collected: i64,
     pub comments: i64,
     pub images: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 /// 从笔记 URL 解析出的请求参数。
@@ -133,6 +135,32 @@ pub fn map_note(v: &Value) -> Option<Note> {
                 .collect::<Vec<String>>()
         })
         .unwrap_or_default();
+    let tags: Vec<String> = card
+        .get("tag_list")
+        .and_then(|t| t.as_array())
+        .map(|list| {
+            list.iter()
+                .filter_map(|item| {
+                    item.as_object()
+                        .and_then(|o| o.get("name").and_then(|n| n.as_str()))
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.to_string())
+                })
+                .collect::<Vec<String>>()
+        })
+        .or_else(|| {
+            card.get("hash_tag").and_then(|t| t.as_array()).map(|list| {
+                list.iter()
+                    .filter_map(|item| {
+                        item.as_object()
+                            .and_then(|o| o.get("name").and_then(|n| n.as_str()))
+                            .filter(|s| !s.is_empty())
+                            .map(|s| s.to_string())
+                    })
+                    .collect::<Vec<String>>()
+            })
+        })
+        .unwrap_or_default();
     Some(Note {
         title: text_of(card.get("title")).trim().to_string(),
         desc: text_of(card.get("desc")).trim().to_string(),
@@ -146,6 +174,7 @@ pub fn map_note(v: &Value) -> Option<Note> {
         collected: num_of(info.and_then(|i| i.get("collected_count"))),
         comments: num_of(info.and_then(|i| i.get("comment_count"))),
         images,
+        tags,
     })
 }
 

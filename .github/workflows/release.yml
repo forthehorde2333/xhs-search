@@ -69,8 +69,8 @@ jobs:
             "3. 所有写命令默认只预览（dry-run），确认无误后加 --yes 才会真正发送。"
             "4. edit 编辑命令若返回 uncertain:true，请先运行 xhs-cli edit-status <笔记ID> 核对，切勿盲目重试。"
           )
-          Set-Content -Path dist/pkg/安装说明.txt -Value $installLines -Encoding UTF8
-          if ((Get-Item dist/pkg/安装说明.txt).Length -eq 0) { throw "安装说明.txt is empty" }
+          Set-Content -Path dist/pkg/README-安装.txt -Value $installLines -Encoding UTF8
+          if ((Get-Item dist/pkg/README-安装.txt).Length -eq 0) { throw "README-安装.txt is empty" }
           $zipName = "xhs-cli-${tag}-windows-x64.zip"
           $zipPath = "dist/$zipName"
           Compress-Archive -Path dist/pkg/* -DestinationPath $zipPath -Force

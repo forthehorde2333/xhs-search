@@ -10,7 +10,7 @@
 
 ## Features
 
-- **Single native Windows `.exe`, zero runtime dependencies** — mns / `x-s` / `x-s-common` / RAP signing, browser TLS fingerprinting (wreq + BoringSSL), comment pagination with nested replies, and ROS object-storage upload are all built in.
+- **Single native Windows `.exe`, zero runtime dependencies** — mns / `x-s` / `x-s-common` / RAP signing, browser TLS fingerprinting (wreq + BoringSSL), comment pagination with nested replies, and ROS object-storage upload are all built in. Unlike browser-driven scrapers (Playwright/Puppeteer driving Chrome), it needs no browser runtime, no extension, and no manual login-session extraction; every write command is gated behind an explicit `--yes` dry-run preview.
 - **Read & archive**: `search` saves results to disk and caches `xsec_token` locally (`bin/xsec_index.json`, max 500 entries); `fetch` archives full threads and images; `fetch --note` reads a single note directly by URL or note ID.
 - **Engagement & publishing (write)**: `comment`, `like`, `fav`, `upload`, and `post` (title <=20 chars, body <=1000 chars, topic search).
 - **In-place note editing**: `edit` updates your own published note in place (title, text, topics, images, privacy) while **keeping the same note ID and URL**; `edit-status` reads back the current state.

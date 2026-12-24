@@ -28,6 +28,7 @@
 - **`edit` 原地改稿保留笔记 ID**：只改本人笔记的原地更新（改标题/正文/话题/配图/可见范围），不新发笔记；未指定修改的字段一律保留原值，非本人笔记直接拒绝。低频自用即可，不要频繁改稿。
 - **风控熔断，永不模拟滑块**：HTTP `461`/`471` 或业务码 `300012`/`300015` 一律以退出码 **`5`** 停止（保留 `verify_type`/`verify_uuid` 供 `risk-verify` 使用）；`code=-100` 登录失效以退出码 **`3`** 停止。本工具**永不自动模拟滑块轨迹或自动破解验证码**，`risk-verify` 仅在用户显式运行时用手机 App 扫码人工确认。
 - **MCP 只读 + 服务端强制限速/预算/熔断**：MCP 模式只开放 `search_notes` 与 `read_note_basic` 两个只读工具，写工具一律拒绝；进程内串行、最小间隔 **3 秒**、单会话预算默认 **100** 次（硬上限 500），一遇风控立即熔断，后续调用全部在本地拒绝。
+- **导流词风险提醒**：评论、发帖与 `edit` 预览会检测微信/手机号/扫码加群等站外导流特征并给出 `warning` 提醒（仅提醒不阻断），请勿在内容中发布站外联系方式。
 - **`doctor` 绝不泄露 cookie**：体检只输出布尔值、计数与固定文案警告，绝不输出 cookie 值；默认零网络。
 
 ## 下载与安装
@@ -35,7 +36,7 @@
 ### 方式一：下载预编译包（推荐，无需 Rust/Python 环境）
 
 1. 前往 [GitHub Releases](https://github.com/forthehorde2333/xhs-cli/releases) 下载最新 `xhs-cli-*-windows-x64.zip`。
-2. 解压得到 `xhs-cli.exe` 与 `安装说明.txt`，把 `xhs-cli.exe` 放到任意目录或加入系统 `PATH`。
+2. 解压得到 `xhs-cli.exe` 与 `README-安装.txt`，把 `xhs-cli.exe` 放到任意目录或加入系统 `PATH`。
 3. 完整性校验：下载页面同附 `SHA256SUMS.txt`（记录 zip 包的 SHA-256 哈希），可用 PowerShell 核对：
 
    ```powershell
@@ -131,7 +132,7 @@ xhs-cli mcp --max-requests 50  # 调小预算（硬上限 500，传更大也会�
 - **`read_note_basic` 约束**：只返回 `note_id`、标题、正文（最多 4000 字符）、互动计数（点赞/收藏/评论）与图片链接列表，不挖评论、不下图、不落盘；纯 `note_id` 缺 `xsec_token` 时直接返回错误提示补链接/token，不发网络请求。
 - **强制限速与熔断**：同一 MCP 进程内两次工具调用至少间隔 3 秒；一旦遇到风控（461/471/300012/300015）立即熔断，本会话后续所有工具调用均被本地拒绝，需停止操作并人工检查账号。
 
-MCP 客户端配置示例（`mcpServers` JSON，把路径换成你的 `xhs-cli.exe` 实际位置）：
+MCP 客户端配置示例（Claude Desktop / Cursor 使用 `mcpServers` JSON；DSH 等自定义 MCP 客户端同样按 `command` + `args` 配置，把路径换成你的 `xhs-cli.exe` 实际位置）：
 
 ```json
 {
@@ -143,6 +144,8 @@ MCP 客户端配置示例（`mcpServers` JSON，把路径换成你的 `xhs-cli.e
   }
 }
 ```
+
+> 注：`edit` 与 `edit-status` 的 stdout 恒为单行 JSON（`--json` 为兼容写法，可省略）。
 
 ### 终端演示截图
 

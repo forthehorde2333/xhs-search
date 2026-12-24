@@ -240,3 +240,24 @@ async fn put_risk_code_300012_on_http_200_is_risk_blocked_and_merges_set_cookie(
     assert!(!header.split("; ").any(|kv| kv == "a1=test-a1"), "旧的 a1 不应残留");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn put_5xx_json_body_gets_uncertain_prefix() {
+    let _lock = ENV_LOCK.lock().await;
+    // 502 且响应体是合法 JSON（success:false + msg）时，classify_response 返回的 message 不含 "HTTP 5" 前缀；
+    // 仍必须打上 UNCERTAIN_PUT: 前缀，避免被当成普通失败诱导重发 PUT。
+    let mock = spawn_mock(
+        "502 Bad Gateway",
+        "Content-Type: application/json\r\n",
+        r#"{"success":false,"code":1,"msg":"gateway timeout upstream"}"#,
+    );
+    let _guard = set_base_url_override(&mock.base_url);
+    let (mut s, dir) = make_session("5xx-json");
+    let err = put_api_typed(&mut s, "/web_api/sns/capa/postgw/note/update", "{\"common\":{}}")
+        .await
+        .expect_err("502 should error");
+    assert_eq!(err.kind, ErrorKind::Business);
+    assert!(err.message.starts_with("UNCERTAIN_PUT: "), "message={}", err.message);
+    assert_eq!(mock.requests.lock().unwrap().len(), 1, "PUT 必须只发一次");
+    let _ = std::fs::remove_dir_all(&dir);
+}

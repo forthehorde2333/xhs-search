@@ -303,11 +303,16 @@ async fn send_creator_typed(
         })?;
     merge_response_cookies(session, &raw.set_cookies, &host_of(&url));
     let result = crate::error::classify_response(raw.status, &raw.body, &raw.headers);
-    if is_put && (200..300).contains(&raw.status) {
+    // PUT 的结果不确定语义：2xx 但响应非 JSON，或网关 5xx（请求可能已到达后端）。
+    // 一律打 UNCERTAIN_PUT 前缀，避免被当成普通失败诱导调用方重发；风控/登录错误（非 Business）不在此列。
+    if is_put {
         if let Err(err) = &result {
+            let is_5xx = raw.status >= 500;
+            let is_2xx_non_json = (200..300).contains(&raw.status)
+                && serde_json::from_str::<serde_json::Value>(&raw.body).is_err();
             if err.kind == ErrorKind::Business
                 && !err.message.starts_with("UNCERTAIN_PUT: ")
-                && serde_json::from_str::<serde_json::Value>(&raw.body).is_err()
+                && (is_2xx_non_json || is_5xx)
             {
                 return Err(ApiError {
                     kind: err.kind,

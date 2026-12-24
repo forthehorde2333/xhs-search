@@ -348,6 +348,7 @@ async fn real_call_tool(
                 "liked_count": n.liked,
                 "collected_count": n.collected,
                 "comment_count": n.comments,
+                "tags": n.tags,
                 "image_urls": n.images,
             }))
         }

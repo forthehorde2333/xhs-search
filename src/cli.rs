@@ -633,6 +633,7 @@ pub fn selftest() -> i32 {
         collected: 1,
         comments: 2,
         images: Vec::new(),
+        tags: Vec::new(),
     };
     let comments = vec![Comment {
         content: "高".to_string(),
