@@ -18,7 +18,7 @@
 
 - **单文件 exe，零运行时依赖**：签名（mns / x-s / x-s-common / RAP）、浏览器 TLS 指纹（wreq + BoringSSL）、评论分页、ROS 对象存储上传全部在 Rust 内完成。
 - **数据目录与 Python 前身兼容**：`XHS_HOME` 默认仍是 **`~/.xhs-search`**，cookie 放在 `bin/cookies.json`，搜索落盘文件名保持 `feeds.json` / `feeds-index.txt` 不变——从旧版升级无需重新登录。
-- **最严写操作安全闸**：所有写命令不加 `--yes` 一律 dry-run 预览（零网络请求、退出码 0）；已发出的写请求**绝不自动重试**，防止网络抖动发出重复评论。
+- **最严写操作安全闸**：互动/发帖写命令不加 `--yes` 零网络预览；`edit` 不加 `--yes` 仅只读拉取本人原稿做改前改后预览（均以退出码 0 结束）；已发出的写请求**绝不自动重试**，防止网络抖动发出重复评论。
 - **风控熔断与显式人工验证**：遇 HTTP 461/471 或风控业务码立即以专用退出码 **5** 停止，绝不自动模拟滑块轨迹过验证码；提供显式的 `risk-verify` 命令让你用手机小红书 App 扫码确认。
 
 ## 安全护栏（所有写操作与 AI 接入的统一底线）
@@ -110,7 +110,7 @@ xhs-cli edit <笔记链接或note_id> --title "手冲咖啡入门避坑" --topic
 xhs-cli edit-status <笔记链接或note_id> --json
 ```
 
-- **dry-run 输出说明**：返回 `{"ok":true,"dry_run":true,"action":"edit","before":{原标题/正文摘要/图片数/隐私},"after_preview":{完整合并后提交预览},"warning":导流风险提示或null}`。未指定的字段保持原值；传 `--img` 时预览里图片 `file_id` 为占位提示，`--yes` 时才实际上传替换。
+- **dry-run 输出说明**：stdout 为单行紧凑 JSON，字段含 `{"ok":true,"dry_run":true,"action":"edit","note_id":...,"method":"PUT","endpoint":...,"changes":[...],"before":{原标题/正文摘要/图片数/隐私},"after_preview":{完整合并后提交预览},"warning":导流风险提示或null,"warnings":[...],"msg":...}`。未指定的字段保持原值；传 `--img` 时预览里图片 `file_id` 为占位提示，`--yes` 时才实际上传替换。
 - **`--yes` 结果判读**：
   - `ok:true, verified:true`：平台已受理更新，延时只读回读已确认生效。
   - `ok:true, verified:false`：更新已提交，但回读尚未刷新（可能仍在审核中），提示「请勿重复提交」。
@@ -127,7 +127,7 @@ xhs-cli mcp --max-requests 50  # 调小预算（硬上限 500，传更大也会�
 ```
 
 - **仅开放两个工具**：`search_notes(keyword, count)` 与 `read_note_basic(url_or_id, xsec_token?)`。写工具（评论、点赞、发帖、编辑等）一律拒绝。
-- **`read_note_basic` 约束**：只返回标题、作者名、正文（最多 4000 字符）、互动计数与图片链接列表，不挖评论、不下图、不落盘；纯 `note_id` 缺 `xsec_token` 时直接返回错误提示补链接/token，不发网络请求。
+- **`read_note_basic` 约束**：只返回 `note_id`、标题、正文（最多 4000 字符）、互动计数（点赞/收藏/评论）与图片链接列表，不挖评论、不下图、不落盘；纯 `note_id` 缺 `xsec_token` 时直接返回错误提示补链接/token，不发网络请求。
 - **强制限速与熔断**：同一 MCP 进程内两次工具调用至少间隔 3 秒；一旦遇到风控（461/471/300012/300015）立即熔断，本会话后续所有工具调用均被本地拒绝，需停止操作并人工检查账号。
 
 MCP 客户端配置示例（`mcpServers` JSON，把路径换成你的 `xhs-cli.exe` 实际位置）：

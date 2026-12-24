@@ -31,6 +31,16 @@ jobs:
           $clangDir = python -c 'import clang, os; print(os.path.join(os.path.dirname(clang.__file__), "native"))'
           echo "LIBCLANG_PATH=$clangDir" >> $env:GITHUB_ENV
 
+      - name: Ensure NASM available
+        shell: pwsh
+        run: |
+          if (-not (Get-Command nasm -ErrorAction SilentlyContinue)) {
+            choco install nasm -y --no-progress
+            $nasmDir = Join-Path ${env:ProgramFiles} "NASM"
+            if (Test-Path (Join-Path $nasmDir "nasm.exe")) { echo $nasmDir >> $env:GITHUB_PATH }
+          }
+          nasm -v
+
       - name: Run tests
         run: cargo test --locked
         timeout-minutes: 30
@@ -44,8 +54,11 @@ jobs:
         env:
           INPUT_TAG: ${{ inputs.tag }}
         run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
           $tag = if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') { $env:INPUT_TAG } else { $env:GITHUB_REF_NAME }
           if ([string]::IsNullOrWhiteSpace($tag)) { $tag = $env:GITHUB_REF_NAME }
+          if ($tag -notmatch '^[A-Za-z0-9._-]+$') { throw "Invalid release tag: $tag" }
           New-Item -ItemType Directory -Force dist | Out-Null
           New-Item -ItemType Directory -Force dist/pkg | Out-Null
           Copy-Item target/release/xhs-cli.exe dist/pkg/xhs-cli.exe
@@ -56,7 +69,8 @@ jobs:
             "3. 所有写命令默认只预览（dry-run），确认无误后加 --yes 才会真正发送。"
             "4. edit 编辑命令若返回 uncertain:true，请先运行 xhs-cli edit-status <笔记ID> 核对，切勿盲目重试。"
           )
-          Set-Content -Path dist/pkg/安装说明.txt -Value $installNotes -Encoding UTF8
+          Set-Content -Path dist/pkg/安装说明.txt -Value $installLines -Encoding UTF8
+          if ((Get-Item dist/pkg/安装说明.txt).Length -eq 0) { throw "安装说明.txt is empty" }
           $zipName = "xhs-cli-${tag}-windows-x64.zip"
           $zipPath = "dist/$zipName"
           Compress-Archive -Path dist/pkg/* -DestinationPath $zipPath -Force
@@ -67,6 +81,8 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          target_commitish: ${{ github.sha }}
           files: |
             dist/*.zip
             dist/SHA256SUMS.txt
