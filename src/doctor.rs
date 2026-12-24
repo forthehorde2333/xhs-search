@@ -11,29 +11,38 @@ pub struct DoctorOptions {
     pub json: bool,
 }
 
-/// 将文本中出现的非短 cookie value 替换为 `***`，确保任何输出通道都不泄漏 cookie。
-fn redact_cookie_values(text: &str, cookies: &[CookiePair]) -> String {
-    let mut out = text.to_string();
-    for c in cookies {
-        let v = c.value.trim();
-        if v.chars().count() >= 4 {
-            out = out.replace(v, "***");
-        }
-    }
-    out
-}
-
 fn check_home_writable(root: &std::path::Path) -> bool {
     if std::fs::create_dir_all(root).is_err() {
         return false;
     }
-    let probe = root.join(format!(".doctor-probe-{}", std::process::id()));
-    match std::fs::write(&probe, b"ok") {
-        Ok(()) => {
-            let removed = std::fs::remove_file(&probe).is_ok();
-            removed
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let probe = root.join(format!(".doctor-probe-{}-{nanos}", std::process::id()));
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(&probe) {
+        Ok(mut f) => {
+            use std::io::Write as _;
+            let wrote = f.write_all(b"ok").is_ok();
+            drop(f);
+            let _ = std::fs::remove_file(&probe);
+            wrote
         }
         Err(_) => false,
+    }
+}
+
+/// 网络探针失败摘要：仅按错误类型与业务 code 输出固定文案，绝不透传服务端消息原文。
+fn probe_error_msg(e: &crate::error::ApiError) -> String {
+    use crate::error::ErrorKind;
+    let label = match e.kind {
+        ErrorKind::RiskBlocked => "探针遇到风控拦截",
+        ErrorKind::LoginExpired | ErrorKind::NotLoggedIn => "探针登录已过期",
+        ErrorKind::Business => "探针网络或业务失败",
+    };
+    match e.code {
+        Some(code) => format!("{label}（code={code}）"),
+        None => label.to_string(),
     }
 }
 
@@ -90,11 +99,10 @@ pub async fn cmd_doctor(env: Option<&str>, opts: DoctorOptions) -> i32 {
                     }
                     Err(e) => {
                         let code = exit_code_of(&e);
-                        let msg = redact_cookie_values(&e.message, &cookies);
-                        Some((false, code, msg))
+                        Some((false, code, probe_error_msg(&e)))
                     }
                 },
-                Err(e) => Some((false, 1, redact_cookie_values(&e, &cookies))),
+                Err(_) => Some((false, 1, "本地会话构造失败（未发起网络探针）".to_string())),
             }
         }
     } else {
@@ -112,10 +120,7 @@ pub async fn cmd_doctor(env: Option<&str>, opts: DoctorOptions) -> i32 {
         0
     };
 
-    let warnings_clean: Vec<String> = warnings
-        .iter()
-        .map(|w| redact_cookie_values(w, &cookies))
-        .collect();
+    let warnings_clean = warnings;
 
     if opts.json {
         let network_json = match &network {

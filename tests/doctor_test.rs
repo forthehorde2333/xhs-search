@@ -4,7 +4,7 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+use std::sync::{Arc, Mutex, atomic::{AtomicBool, AtomicUsize, Ordering}};
 use std::time::Duration;
 
 fn tmp_home(tag: &str) -> PathBuf {
@@ -58,8 +58,15 @@ fn doctor_reports_missing_gid_without_leaking_cookie_values() {
     assert_eq!(v["version"].as_str(), Some(env!("CARGO_PKG_VERSION")));
     let warnings = v["warnings"].as_array().expect("warnings array");
     assert!(warnings.iter().any(|w| w.as_str().unwrap_or("").contains("mns0301")), "warnings 应提及 mns0301: {warnings:?}");
-    assert!(!home.join(".doctor-probe").exists(), "探测文件应已清理");
+    assert_no_probe_leftover(&home);
     let _ = std::fs::remove_dir_all(&home);
+}
+
+fn assert_no_probe_leftover(home: &Path) {
+    for entry in std::fs::read_dir(home).unwrap() {
+        let name = entry.unwrap().file_name().to_string_lossy().to_string();
+        assert!(!name.starts_with(".doctor-probe"), "残留探测文件: {name}");
+    }
 }
 
 #[test]
@@ -86,10 +93,10 @@ fn doctor_default_sends_zero_network_requests() {
     let addr = listener.local_addr().unwrap();
     let hits = Arc::new(AtomicUsize::new(0));
     let hits_bg = hits.clone();
-    let stop = Arc::new(AtomicUsize::new(0));
+    let stop = Arc::new(AtomicBool::new(false));
     let stop_bg = stop.clone();
     let handle = std::thread::spawn(move || {
-        while stop_bg.load(Ordering::SeqCst) == 0 {
+        while !stop_bg.load(Ordering::SeqCst) {
             match listener.accept() {
                 Ok(_) => { hits_bg.fetch_add(1, Ordering::SeqCst); }
                 Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(10)),
@@ -100,7 +107,7 @@ fn doctor_default_sends_zero_network_requests() {
     let url = format!("http://{addr}");
     let out = run_doctor(&home, &["--json"], &[("XHS_EDITH_BASE_URL_OVERRIDE", &url)]);
     std::thread::sleep(Duration::from_millis(200));
-    stop.store(1, Ordering::SeqCst);
+    stop.store(true, Ordering::SeqCst);
     handle.join().unwrap();
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(hits.load(Ordering::SeqCst), 0, "默认 doctor 不得发起任何网络连接");
@@ -136,16 +143,33 @@ fn doctor_text_mode_and_corrupt_cookie_file() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-fn spawn_user_me_mock(body: &str) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+struct MockGuard {
+    pub url: String,
+    pub reqs: Arc<Mutex<Vec<String>>>,
+    stop: Arc<AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for MockGuard {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+fn spawn_user_me_mock(body: &str) -> MockGuard {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let addr = listener.local_addr().unwrap();
-    let reqs = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let reqs = Arc::new(Mutex::new(Vec::new()));
     let reqs_bg = reqs.clone();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = stop.clone();
     let body = body.to_string();
-    std::thread::spawn(move || {
-        let start = std::time::Instant::now();
-        while start.elapsed() < Duration::from_secs(10) {
+    let handle = std::thread::spawn(move || {
+        while !stop_bg.load(Ordering::SeqCst) {
             match listener.accept() {
                 Ok((mut stream, _)) => {
                     stream.set_nonblocking(false).unwrap();
@@ -163,29 +187,37 @@ fn spawn_user_me_mock(body: &str) -> (String, Arc<std::sync::Mutex<Vec<String>>>
             }
         }
     });
-    (format!("http://{addr}"), reqs)
+    MockGuard { url: format!("http://{addr}"), reqs, stop, handle: Some(handle) }
 }
 
 #[test]
 fn doctor_check_network_maps_exit_codes_and_never_leaks() {
     let home = tmp_home("net-probe");
     write_cookies(&home, r#"{"cookies":[{"name":"a1","value":"secret-a1-value-999"},{"name":"gid","value":"g-1"}]}"#);
-    let (bad_url, _) = spawn_user_me_mock(r#"{"code":-100,"success":false,"msg":"not login"}"#);
-    let out_bad = run_doctor(&home, &["--check-network", "--json"], &[("XHS_EDITH_BASE_URL_OVERRIDE", &bad_url)]);
+    let m_bad = spawn_user_me_mock(r#"{"code":-100,"success":false,"msg":"echo-secret-a1-value-999-server-msg"}"#);
+    let out_bad = run_doctor(&home, &["--check-network", "--json"], &[("XHS_EDITH_BASE_URL_OVERRIDE", &m_bad.url)]);
     let stdout_bad = String::from_utf8_lossy(&out_bad.stdout).to_string();
     assert_eq!(out_bad.status.code(), Some(3), "stdout={stdout_bad}");
-    assert!(!stdout_bad.contains("secret-a1-value-999"));
+    assert!(!stdout_bad.contains("secret-a1-value-999"), "网络 msg 不得回显服务端或 cookie 内容: {stdout_bad}");
+    assert!(!stdout_bad.contains("server-msg"), "网络 msg 不得透传服务端 msg 原文: {stdout_bad}");
     let vb: serde_json::Value = serde_json::from_str(&stdout_bad).unwrap();
     assert_eq!(vb["network"]["ok"], false);
     assert_eq!(vb["network"]["exit_code"], 3);
+    assert!(vb["network"]["msg"].as_str().unwrap_or("").contains("登录已过期"));
+    assert_eq!(m_bad.reqs.lock().unwrap().len(), 1, "失败探针请求计数应恰为 1");
+    assert!(m_bad.reqs.lock().unwrap()[0].starts_with("GET /api/sns/web/v2/user/me"));
+    drop(m_bad);
 
-    let (ok_url, reqs) = spawn_user_me_mock(r#"{"code":0,"success":true,"data":{"user_id":"test-uid-1"}}"#);
-    let out_ok = run_doctor(&home, &["--check-network", "--json"], &[("XHS_EDITH_BASE_URL_OVERRIDE", &ok_url)]);
+    let m_ok = spawn_user_me_mock(r#"{"code":0,"success":true,"data":{"user_id":"test-uid-1"}}"#);
+    let out_ok = run_doctor(&home, &["--check-network", "--json"], &[("XHS_EDITH_BASE_URL_OVERRIDE", &m_ok.url)]);
     let stdout_ok = String::from_utf8_lossy(&out_ok.stdout).to_string();
     assert_eq!(out_ok.status.code(), Some(0), "stdout={stdout_ok}");
     let vo: serde_json::Value = serde_json::from_str(&stdout_ok).unwrap();
     assert_eq!(vo["network"]["ok"], true);
     assert_eq!(vo["network"]["exit_code"], 0);
-    assert!(reqs.lock().unwrap().iter().any(|r| r.starts_with("GET /api/sns/web/v2/user/me")));
+    assert_eq!(m_ok.reqs.lock().unwrap().len(), 1, "成功探针请求计数应恰为 1");
+    assert!(m_ok.reqs.lock().unwrap()[0].starts_with("GET /api/sns/web/v2/user/me"));
+    drop(m_ok);
+    assert_no_probe_leftover(&home);
     let _ = std::fs::remove_dir_all(&home);
 }
